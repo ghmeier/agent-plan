@@ -28,8 +28,15 @@ export type LineMatch =
   | { source: "body"; line: number; text: string }
   | { source: "note"; date: string; text: string };
 
+/** How many matching lines were left out of `matches`, by where they are. */
+export interface MoreMatches {
+  body: number;
+  notes: number;
+}
+
 export interface SearchResult extends PlanEntry {
   matches: LineMatch[];
+  more: MoreMatches;
 }
 
 const DEFAULT_LIMIT = 20;
@@ -64,6 +71,7 @@ function excerpt(text: string, terms: string[]): string {
 /**
  * The lines that best show why a doc matched: those with the most distinct
  * terms. Body lines come first in file order, then note lines, newest first.
+ * Also counts the matching lines left out, so a reader knows to ask for more.
  */
 function bestMatchingLines(
   content: string,
@@ -71,7 +79,7 @@ function bestMatchingLines(
   notes: Note[],
   terms: string[],
   limit: number,
-): LineMatch[] {
+): { matches: LineMatch[]; more: MoreMatches } {
   const firstBodyLine = content.slice(0, content.length - body.length).split("\n").length;
   const hitsIn = (text: string) => {
     const lower = text.toLowerCase();
@@ -93,12 +101,19 @@ function bestMatchingLines(
     order,
   }));
 
-  return candidates
+  const ranked = candidates
     .filter((candidate) => candidate.hits > 0)
-    .sort((a, b) => b.hits - a.hits || a.order - b.order)
-    .slice(0, limit)
-    .sort((a, b) => a.order - b.order)
-    .map(({ match }) => ({ ...match, text: excerpt(match.text, terms) }));
+    .sort((a, b) => b.hits - a.hits || a.order - b.order);
+  const leftOut = ranked.slice(limit);
+  const notesLeftOut = leftOut.filter(({ match }) => match.source === "note").length;
+
+  return {
+    matches: ranked
+      .slice(0, limit)
+      .sort((a, b) => a.order - b.order)
+      .map(({ match }) => ({ ...match, text: excerpt(match.text, terms) })),
+    more: { body: leftOut.length - notesLeftOut, notes: notesLeftOut },
+  };
 }
 
 /**
@@ -127,13 +142,25 @@ export async function searchDocs(
 
     const result = {
       ...entry,
-      matches: bestMatchingLines(entry.content, body, notes, needles, matchesPerDoc),
+      ...bestMatchingLines(entry.content, body, notes, needles, matchesPerDoc),
     };
     if (needles.every((n) => metadata.includes(n))) titleMatches.push(result);
     else bodyMatches.push(result);
   }
 
   return [...titleMatches, ...bodyMatches];
+}
+
+/**
+ * A line saying how many matching lines were left out, and how many of them
+ * are in notes, which otherwise lose ties to body lines and stay hidden.
+ */
+function describeMore({ matches, more }: SearchResult): string[] {
+  const total = more.body + more.notes;
+  if (total === 0) return [];
+  const lines = total === 1 ? "line" : "lines";
+  const inNotes = more.notes > 0 ? `, ${more.notes} in notes` : "";
+  return [`  +${total} more matching ${lines}${inNotes} (--matches ${matches.length + total})`];
 }
 
 export async function runSearch(
@@ -156,7 +183,13 @@ export async function runSearch(
   const shown = all.slice(0, options.limit ?? DEFAULT_LIMIT);
 
   if (options.json) {
-    const files = shown.map(({ file, type, meta, matches }) => ({ file, type, meta, matches }));
+    const files = shown.map(({ file, type, meta, matches, more }) => ({
+      file,
+      type,
+      meta,
+      matches,
+      more,
+    }));
     console.log(JSON.stringify({ files, total: all.length }));
     return shown;
   }
@@ -166,13 +199,14 @@ export async function runSearch(
     return shown;
   }
 
-  printDocTable(shown, (entry) =>
-    entry.matches.map((match) =>
+  printDocTable(shown, (entry) => [
+    ...entry.matches.map((match) =>
       match.source === "body"
         ? `  L${match.line}: ${match.text}`
         : `  note ${match.date.slice(0, 10)}: ${match.text}`,
     ),
-  );
+    ...describeMore(entry),
+  ]);
   warnIfLimited(shown.length, all.length);
   return shown;
 }

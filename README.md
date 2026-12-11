@@ -159,7 +159,7 @@ apl log plan/billing
 apl log --since 2026-11-01 -n 50
 ```
 
-`apl search` also searches notes, and shows matching note lines as `note <date>: …`. It shows 2 matching lines per doc by default; pass `--matches <n>` to see more. `apl show` ends with a pointer such as `3 notes: apl log plan/billing.md` but doesn't print them.
+`apl search` also searches notes, and shows matching note lines as `note <date>: …`. It shows 2 matching lines per doc by default and says how many more matched, and how many of those are in notes; pass `--matches <n>` to see more. `apl show` ends with a pointer such as `3 notes: apl log plan/billing.md` but doesn't print them.
 
 Each note is an empty commit on the agent-plan branch with a `Doc-Note` trailer naming the doc. Notes are append-only: correct one by adding a newer note. Notes written in different checkouts never conflict on sync. A note follows its doc when the doc is renamed, as long as git detects the rename, which means the moved file stays similar to the original.
 

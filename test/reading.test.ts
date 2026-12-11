@@ -559,6 +559,7 @@ describe("apl search", () => {
             updated: expect.any(String),
           },
           matches: [{ source: "body", line: 10, text: "# CLI plan" }],
+          more: { body: 0, notes: 0 },
         },
       ],
       total: 1,
