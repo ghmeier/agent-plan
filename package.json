@@ -25,15 +25,15 @@
     "provenance": true
   },
   "scripts": {
-    "test": "bun test",
-    "test:dist": "bun run build && APL_TEST_DIST=1 bun test --timeout 30000",
+    "test": "bun test --max-concurrency=$(bun -e 'console.log(navigator.hardwareConcurrency)')",
+    "test:dist": "bun run build && APL_TEST_DIST=1 bun test --max-concurrency=$(bun -e 'console.log(navigator.hardwareConcurrency)') --timeout 30000",
     "start": "bun run src/index.ts",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "typecheck": "tsc --noEmit",
     "build": "bun scripts/build.ts",
     "build:binary": "bun build src/index.ts --compile --outfile dist/apl",
-    "prepublishOnly": "bun run typecheck && bun run lint && bun test && bun run build"
+    "prepublishOnly": "bun run typecheck && bun run lint && bun run test && bun run build"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.13",
