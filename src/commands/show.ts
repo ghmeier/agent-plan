@@ -15,6 +15,7 @@ import {
   linksOfDoc,
   readRecordedLinks,
 } from "../lib/links";
+import { readNotes } from "../lib/notes";
 import { colors } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
 import { ensureStore } from "../lib/worktree";
@@ -78,16 +79,37 @@ function matchingSections(planPath: string, content: string, query: string): Sec
   throw new AgentPlanError(`No heading in ${planPath} contains "${query}". ${available}`);
 }
 
+/** Whether the output shows a whole doc, which ends by pointing at the doc's notes. */
+function showsWholeDoc(options: ShowOptions): boolean {
+  return !options.raw && !options.outline && options.section === undefined;
+}
+
+/** How many notes each doc has, read only when the output will report it. */
+async function countNotes(storeDir: string, options: ShowOptions): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  if (!showsWholeDoc(options)) return counts;
+  for (const note of await readNotes(storeDir)) {
+    counts.set(note.doc, (counts.get(note.doc) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** The note count for a doc path as the user typed it, which can leave off `.md`. */
+function notesOf(noteCounts: Map<string, number>, planPath: string): number {
+  return noteCounts.get(planPath) ?? noteCounts.get(`${planPath}.md`) ?? 0;
+}
+
 /**
  * Prints one doc, or with `--json` returns what it would print so a caller
- * can wrap it. `links` is read once by the caller, which has no use for it
- * unless it is printing JSON.
+ * can wrap it. `links` and `noteCounts` are read once by the caller, which
+ * reads links only when printing JSON.
  */
 async function renderDoc(
   storeDir: string,
   planPath: string,
   options: ShowOptions,
   links: BranchLink[],
+  noteCounts: Map<string, number>,
 ): Promise<{ content: string; json?: object }> {
   const content = options.at
     ? await readFromHistory(storeDir, options.at, planPath)
@@ -129,6 +151,7 @@ async function renderDoc(
         meta,
         body,
         links: linksOfDoc(links, planPath),
+        notes: notesOf(noteCounts, planPath),
       },
     };
   }
@@ -138,6 +161,12 @@ async function renderDoc(
     process.stdout.write(body);
   } else {
     process.stdout.write(content);
+  }
+
+  const notes = notesOf(noteCounts, planPath);
+  if (notes > 0) {
+    if (!content.endsWith("\n")) console.log();
+    console.log(colors.dim(`\n${notes} ${notes === 1 ? "note" : "notes"}: apl log ${planPath}`));
   }
 
   return { content };
@@ -162,7 +191,8 @@ export async function showPlan(
   const storeDir = await ensureStore(repoRoot, config);
 
   const links = options.json ? await readRecordedLinks(storeDir) : [];
-  const { content, json } = await renderDoc(storeDir, planPath, options, links);
+  const noteCounts = await countNotes(storeDir, options);
+  const { content, json } = await renderDoc(storeDir, planPath, options, links, noteCounts);
   if (json) console.log(JSON.stringify(json));
   return content;
 }
@@ -198,10 +228,11 @@ export async function showBranchDocs(options: ShowOptions, cwd?: string): Promis
 
   // The raw shortcut prints the file instead of the JSON object.
   const docOptions = options.json ? { ...options, raw: false } : options;
+  const noteCounts = await countNotes(storeDir, docOptions);
   const results: object[] = [];
   for (const [index, doc] of docs.entries()) {
     if (index > 0 && !options.json) console.log();
-    const { json } = await renderDoc(storeDir, doc, docOptions, links);
+    const { json } = await renderDoc(storeDir, doc, docOptions, links, noteCounts);
     if (json) results.push(json);
   }
   if (options.json) console.log(JSON.stringify({ branch, docs: results }));

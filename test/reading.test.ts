@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import {
-  addPlan,
-  apl,
-  createInitializedRepo,
-  type LogEntry,
-  planLogMessages,
-  type Repo,
-} from "./harness";
+import { addPlan, apl, createInitializedRepo, git, type Repo } from "./harness";
 
 const CLI_PLAN = `---
 title: CLI Tool
@@ -105,6 +98,7 @@ describe("apl show", () => {
       },
       body: "# CLI plan\n",
       links: [],
+      notes: 0,
     });
   });
 
@@ -121,11 +115,10 @@ describe("apl show", () => {
   test("show --at reads the file as of an earlier commit", async () => {
     await using repo = await createInitializedRepo();
     await addPlan(repo, "plan.md", "# Version 1\n");
-    const [firstAdd] = JSON.parse((await apl(repo.dir, ["log", "--json"])).stdout)
-      .entries as LogEntry[];
+    const firstAdd = await git(repo.storeDir, ["rev-parse", "HEAD"]);
     await addPlan(repo, "plan.md", "# Version 2\n");
 
-    const byHash = await apl(repo.dir, ["show", "plan.md", "--raw", "--at", firstAdd?.hash ?? ""]);
+    const byHash = await apl(repo.dir, ["show", "plan.md", "--raw", "--at", firstAdd]);
     const byRelativeRef = await apl(repo.dir, ["show", "plan.md", "--raw", "--at", "HEAD~1"]);
 
     expect(byHash.stdout).toBe("# Version 1\n");
@@ -513,8 +506,8 @@ describe("apl search", () => {
     const result = await apl(repo.dir, ["search", "stripe", "retries", "--json"]);
 
     expect(JSON.parse(result.stdout).files[0].matches).toEqual([
-      { line: 1, text: "Stripe setup." },
-      { line: 3, text: "Stripe webhook retries." },
+      { source: "body", line: 1, text: "Stripe setup." },
+      { source: "body", line: 3, text: "Stripe webhook retries." },
     ]);
   });
 
@@ -565,7 +558,7 @@ describe("apl search", () => {
             created: "2026-01-01",
             updated: expect.any(String),
           },
-          matches: [{ line: 10, text: "# CLI plan" }],
+          matches: [{ source: "body", line: 10, text: "# CLI plan" }],
         },
       ],
       total: 1,
@@ -588,60 +581,6 @@ describe("apl search", () => {
     const result = await apl(repo.dir, ["search", "nonexistent"]);
 
     expect(result).toMatchObject({ exitCode: 0, stdout: "ℹ No docs match\n" });
-  });
-});
-
-describe("apl log", () => {
-  test("log prints short hash, date, and message for each commit, newest first", async () => {
-    await using repo = await createInitializedRepo();
-    await addPlan(repo, "plan.md", "# Plan\n", "Add plan");
-
-    const result = await apl(repo.dir, ["log"]);
-
-    const lines = result.stdout.trimEnd().split("\n");
-    expect(lines).toHaveLength(2);
-    expect(lines[0]).toMatch(/^[0-9a-f]{7} \d{4}-\d{2}-\d{2}T\S+ Add plan$/);
-    expect(lines[1]).toEndWith(" Initialize docs");
-  });
-
-  test("log --json returns full commit details", async () => {
-    await using repo = await createInitializedRepo();
-    await addPlan(repo, "plan.md", "# Plan\n", "Add plan");
-
-    const result = await apl(repo.dir, ["log", "--json", "-n", "1"]);
-
-    const { entries } = JSON.parse(result.stdout) as { entries: LogEntry[] };
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.hash).toMatch(/^[0-9a-f]{40}$/);
-    expect(entries[0]?.message).toBe("Add plan");
-    expect(entries[0]?.author).toBe("Test");
-    expect(Number.isNaN(Date.parse(entries[0]?.date ?? ""))).toBe(false);
-  });
-
-  test("log -n limits the number of entries", async () => {
-    await using repo = await createInitializedRepo();
-    await addPlan(repo, "plan.md", "v1", "First");
-    await addPlan(repo, "plan.md", "v2", "Second");
-
-    expect(await planLogMessages(repo, ["-n", "1"])).toEqual(["Second"]);
-  });
-
-  test("log with a file shows only commits that touched it", async () => {
-    await using repo = await createInitializedRepo();
-    await addPlan(repo, "plan.md", "v1", "Add plan");
-    await addPlan(repo, "other.md", "other", "Add other");
-    await addPlan(repo, "plan.md", "v2", "Update plan");
-
-    expect(await planLogMessages(repo, ["plan.md"])).toEqual(["Update plan", "Add plan"]);
-  });
-
-  test("log reports when a file has no history", async () => {
-    await using repo = await createInitializedRepo();
-
-    const result = await apl(repo.dir, ["log", "missing.md"]);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("No history found");
   });
 });
 

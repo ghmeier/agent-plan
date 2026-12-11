@@ -11,9 +11,10 @@ Plans, research, and handoffs live in `.apl/`, a directory shared by every check
 
 `.apl` is git-ignored (and a symlink outside the main checkout), so Grep and Glob skip it unless you point them at it. Before writing a new doc, look for existing ones:
 
-- `apl search <keywords>` finds docs that contain every keyword in their path, title, tags, or body, and prints up to 2 matching lines from each with their line numbers. Narrow it with `--type plan`, `--status active`, or `--tag billing`.
+- `apl search <keywords>` finds docs that contain every keyword in their path, title, tags, body, or notes, and prints up to 2 matching lines from each with their line numbers (or the note's date). Narrow it with `--type plan`, `--status active`, or `--tag billing`.
 - `apl ls` lists docs newest first with type, title, status, and tags, and takes the same filters.
 - `apl show <path>` prints a doc. For a long doc, run `apl show <path> --outline` to list its headings, then `apl show <path> --section "<heading>"` to print only the part you need.
+- `apl log <path>` prints a doc's notes, newest first: the decisions and progress recorded while the work happened. Read them when you need to know why the plan says what it does or how far the work got.
 - `apl status` shows uncommitted docs and whether teammates have pushed changes since the last pull.
 
 ## Linked branches
@@ -34,6 +35,23 @@ apl new plan billing/stripe-retries --title "Stripe webhook retries" --tag billi
 `apl new <type> <area>/<slug>` creates `.apl/<type>/<area>/<slug>.md` from a template and prints its path, so don't repeat the type in the name. Pass `--title`; without it the title comes from the file name. Then fill it in with your normal file tools. The built-in types are `plan`, `research`, and `handoff`; run `apl types` to see this team's types and their statuses. Name docs by the area of the code they cover.
 
 Edit existing docs in place with normal file tools. Keep `status` current as work moves along by running `apl set <doc> --status <status>` rather than editing the frontmatter line. Teams can define their own types and statuses, so pick a status that `apl types` lists for the doc's type rather than assuming one. With the built-in types, a plan goes `draft`, then `active`, then `completed` or `archived`. Don't edit the `created` and `updated` dates; apl sets them.
+
+## Record decisions and progress as notes
+
+A plan describes the current design, not its history. Don't add a decision log, changelog, or progress log section to a doc. Record each of these with `apl note` instead:
+
+- a decision the user made, with the reason and the options that lost;
+- progress: a PR opened or merged, CI results, a review round and what it found;
+- a measurement, a bug found along the way, or a follow-up left for later.
+
+```bash
+apl note plan/billing/stripe-retries "The user chose one PR over three: the migration and backfill have to ship together."
+apl note plan/billing/stripe-retries - <<'NOTE'
+Review round 2: found a double-charge race in the retry worker; fixed in the same PR.
+NOTE
+```
+
+A note doesn't change the doc. When a decision changes the design, edit the doc so it describes the new design, and add a note with the reason. Notes are append-only; correct a wrong note by adding a new one.
 
 ## Publish
 

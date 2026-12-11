@@ -24,6 +24,10 @@ apl show plan/auth-rewrite.md
 # Search docs
 apl search auth rewrite
 
+# Record a decision without adding it to the plan, and read it back
+apl note plan/auth-rewrite.md "Kept session cookies; tokens add a refresh flow we don't need yet"
+apl log plan/auth-rewrite.md
+
 # Sync with remote
 apl sync
 ```
@@ -136,6 +140,28 @@ Links are stored in two ways:
 
 - **In the repo's git config**, as `branch.<name>.apl-doc`.
 - **On the agent-plan branch**, as an empty commit with commented `Linked-Doc`, `Code-Branch`, and `Code-Commit`.
+
+## Notes
+
+A plan should describe the current design. The history of how it got there (decisions, progress, review outcomes, measurements) goes in notes instead, so it doesn't bloat the plan for every reader but is still there when someone needs it.
+
+```bash
+# Record a note about a doc. The doc itself is not changed.
+apl note plan/billing "Chose exponential backoff over a fixed delay: the provider rate-limits bursts."
+
+# Pass - to read the note from stdin, for longer notes.
+apl note plan/billing - < review-summary.md
+
+# Show a doc's notes, newest first.
+apl log plan/billing
+
+# Show recent notes across every doc.
+apl log --since 2026-11-01 -n 50
+```
+
+`apl search` also searches notes, and shows matching note lines as `note <date>: …`. `apl show` ends with a pointer such as `3 notes: apl log plan/billing.md` but doesn't print them.
+
+Each note is an empty commit on the agent-plan branch with a `Doc-Note` trailer naming the doc. Notes are append-only: correct one by adding a newer note. Notes written in different checkouts never conflict on sync. A note follows its doc when the doc is renamed, as long as git detects the rename, which means the moved file stays similar to the original.
 
 ## Setting Fields
 

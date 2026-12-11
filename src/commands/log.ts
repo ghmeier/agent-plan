@@ -1,108 +1,84 @@
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
-import { execGit } from "../lib/git";
-import { info } from "../lib/output";
+import { AgentPlanError } from "../lib/errors";
+import { docPathForLookup } from "../lib/links";
+import { type Note, readNotes } from "../lib/notes";
+import { colors, hint, info } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
 import { ensureStore } from "../lib/worktree";
-
-export interface LogEntry {
-  hash: string;
-  message: string;
-  date: string;
-  author: string;
-}
+import { parseLimit } from "./ls";
 
 const DEFAULT_LIMIT = 20;
 
-const LOG_FIELD_SEP = "\x1f";
-const LOG_RECORD_SEP = "\x1e";
-
-export interface LogRange {
-  /** Only commits after this one. */
-  after?: string;
-  /** Include the commits that record links between docs and code branches. */
-  includeLinks?: boolean;
+export interface LogOptions {
+  limit?: number;
+  since?: string;
+  json?: boolean;
 }
 
-export async function getLogFromWorktree(
-  storeDir: string,
-  file?: string,
-  limit?: number,
-  range: LogRange = {},
-): Promise<LogEntry[]> {
-  const format = `%H${LOG_FIELD_SEP}%s${LOG_FIELD_SEP}%aI${LOG_FIELD_SEP}%an${LOG_RECORD_SEP}`;
-  const args = ["log", `--pretty=format:${format}`];
-  if (!range.includeLinks) args.push("--invert-grep", "--grep=^Code-Branch: ");
-  if (range.after) args.push(`${range.after}..HEAD`);
-  if (limit !== undefined) args.push("-n", String(limit));
-  if (file) args.push("--", file);
-
-  const stdout = await execGit(args, storeDir);
-
-  return stdout
-    .split(LOG_RECORD_SEP)
-    .map((record) => record.trim())
-    .filter((record) => record.length > 0)
-    .map((record) => {
-      const parts = record.split(LOG_FIELD_SEP);
-      return {
-        hash: parts[0] ?? "",
-        message: parts[1] ?? "",
-        date: parts[2] ?? "",
-        author: parts[3] ?? "",
-      };
-    });
+/** Parses a `--since` value: a date such as 2026-11-07, or a full timestamp. */
+function parseSince(value: string): number {
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) {
+    throw new AgentPlanError(`--since must be a date like 2026-11-07, got "${value}".`);
+  }
+  return time;
 }
 
-export async function getPlanLog(
-  file?: string,
-  limit: number = DEFAULT_LIMIT,
-  cwd?: string,
-  options: { json?: boolean; links?: boolean } = {},
-): Promise<LogEntry[]> {
-  const repoRoot = await findRepoRoot(cwd);
-  const config = await readConfig(repoRoot);
+/**
+ * The notes about one doc, or about every doc, newest first. A doc that has
+ * since been deleted still has its notes, so a missing file is not an error.
+ */
+export async function listNotes(
+  docInput: string | undefined,
+  options: LogOptions = {},
+): Promise<Note[]> {
+  const since = options.since === undefined ? undefined : parseSince(options.since);
+  const repoRoot = await findRepoRoot();
+  const storeDir = await ensureStore(repoRoot, await readConfig(repoRoot));
+  const doc = docInput === undefined ? undefined : await docPathForLookup(storeDir, docInput);
 
-  const storeDir = await ensureStore(repoRoot, config);
-
-  const entries = await getLogFromWorktree(storeDir, file, limit, {
-    includeLinks: options.links,
-  });
+  const all = (await readNotes(storeDir)).filter(
+    (note) =>
+      (doc === undefined || note.doc === doc) &&
+      (since === undefined || Date.parse(note.date) >= since),
+  );
+  const limit = options.limit ?? DEFAULT_LIMIT;
+  const shown = all.slice(0, limit);
 
   if (options.json) {
-    console.log(JSON.stringify({ entries }));
+    console.log(JSON.stringify({ entries: shown, total: all.length }));
+    return shown;
+  }
+  if (shown.length === 0) {
+    info(doc ? `No notes on ${doc}` : "No notes");
+    return shown;
   }
 
-  return entries;
-}
-
-export function formatLogEntry(entry: LogEntry): string {
-  return `${entry.hash.slice(0, 7)} ${entry.date} ${entry.message}`;
+  shown.forEach((note, index) => {
+    if (index > 0) console.log();
+    const heading = `${note.date.slice(0, 10)} ${note.author}${doc ? "" : ` · ${note.doc}`}`;
+    console.log(colors.bold(heading));
+    console.log(note.text);
+  });
+  if (shown.length < all.length) {
+    hint(`Showing ${shown.length} of ${all.length} notes. Pass -n ${all.length} to see them all.`);
+  }
+  return shown;
 }
 
 export function registerLog(program: Command): void {
   program
-    .command("log [file]")
-    .description("Show the commit history of the docs branch")
-    .option("-n, --limit <number>", "Limit number of entries", String(DEFAULT_LIMIT))
-    .option("--links", "Include the commits that record links to code branches")
+    .command("log [doc]")
+    .description("Show the notes recorded with 'apl note', for one doc or every doc, newest first")
+    .option(
+      "-n, --limit <number>",
+      `Show at most this many notes (default ${DEFAULT_LIMIT})`,
+      parseLimit,
+    )
+    .option("--since <date>", "Only notes written on or after this date")
     .option("--json", "Output in JSON format")
-    .action(
-      async (
-        file: string | undefined,
-        options: { limit: string; json?: boolean; links?: boolean },
-      ) => {
-        const limit = Number.parseInt(options.limit, 10);
-        const entries = await getPlanLog(file, limit, undefined, options);
-        if (!options.json) {
-          if (entries.length === 0) {
-            info("No history found");
-          } else {
-            for (const entry of entries) {
-              console.log(formatLogEntry(entry));
-            }
-          }
-        }
-      },
-    );
+    .action(async (doc: string | undefined, options: LogOptions) => {
+      await listNotes(doc, options);
+    });
 }

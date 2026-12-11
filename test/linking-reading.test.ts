@@ -207,12 +207,12 @@ describe("apl show --branch", () => {
       await using repo = await createRepoWithDocs();
       await startWorkBranch(repo, "feature/billing");
       await git(repo.dir, ["config", "--add", "branch.feature/billing.apl-doc", BILLING]);
-      const before = await planLogMessages(repo, ["--links"]);
+      const before = await planLogMessages(repo, { links: true });
 
       const result = await apl(repo.dir, ["show", "--branch"]);
 
       expect(result.exitCode).toBe(1);
-      expect(await planLogMessages(repo, ["--links"])).toEqual(before);
+      expect(await planLogMessages(repo, { links: true })).toEqual(before);
     },
     LINK_TEST_TIMEOUT_MS,
   );
@@ -336,37 +336,8 @@ describe("the links field of --json output", () => {
         "meta",
         "body",
         "links",
+        "notes",
       ]);
-    },
-    LINK_TEST_TIMEOUT_MS,
-  );
-});
-
-describe("apl log --links", () => {
-  test(
-    "hides the commits that record links by default",
-    async () => {
-      await using repo = await createRepoWithDocs();
-      await linkOnNewBranch(repo, "feature/billing", [BILLING]);
-
-      const messages = await planLogMessages(repo);
-
-      expect(messages.some((message) => message.startsWith("Link feature/billing"))).toBe(false);
-      expect(messages).toContain("Add plan/billing.md");
-    },
-    LINK_TEST_TIMEOUT_MS,
-  );
-
-  test(
-    "shows them with --links",
-    async () => {
-      await using repo = await createRepoWithDocs();
-      await linkOnNewBranch(repo, "feature/billing", [BILLING]);
-
-      const messages = await planLogMessages(repo, ["--links"]);
-
-      expect(messages).toContain(`Link feature/billing to ${BILLING}`);
-      expect(messages).toContain("Add plan/billing.md");
     },
     LINK_TEST_TIMEOUT_MS,
   );
@@ -415,7 +386,7 @@ describe("apl links --edits", () => {
   );
 
   test(
-    "prints rows like apl log without --json",
+    "prints one row per edit without --json",
     async () => {
       await using repo = await createRepoWithDocs();
       await linkOnNewBranch(repo, "feature/billing", [BILLING]);

@@ -41,7 +41,7 @@ describe("multiple checkouts of one repo", () => {
 
     expect(result.exitCode).toBe(0);
     expect((await apl(secondary.dir, ["diff"])).stdout).toBe("No changes\n");
-    expect(await planLogMessages(secondary, ["-n", "1"])).toEqual(["Commit draft"]);
+    expect(await planLogMessages(secondary, { limit: 1 })).toEqual(["Commit draft"]);
   });
 
   test("a secondary checkout's .apl links to the main checkout's store", async () => {
@@ -132,7 +132,7 @@ describe("auto-commit hook", () => {
 
     await commitCodeChange(repo, "Implement feature");
 
-    const [latest] = await planLogMessages(repo, ["-n", "1"]);
+    const [latest] = await planLogMessages(repo, { limit: 1 });
     expect(latest).toMatch(/^Auto-commit: doc changes after [0-9a-f]+ Implement feature$/);
     expect((await apl(repo.dir, ["diff"])).stdout).toBe("No changes\n");
   });
