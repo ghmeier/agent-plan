@@ -263,7 +263,7 @@ describe.skipIf(!HAS_BASH)("bash completion", () => {
     },
     {
       line: ["apl", "search", "billing", "--"],
-      expected: ["--json", "--type", "--status", "--tag", "--path", "--limit"],
+      expected: ["--json", "--type", "--status", "--tag", "--path", "--limit", "--matches"],
     },
     {
       line: ["apl", "ls", "--status", ""],

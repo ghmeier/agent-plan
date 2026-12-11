@@ -171,14 +171,19 @@ export function printDocTable<T extends PlanEntry>(
   });
 }
 
-/** Parses a `--limit` value, which must be a positive whole number. */
-export function parseLimit(value: string): number {
-  const limit = Number(value);
-  if (!Number.isInteger(limit) || limit < 1) {
-    throw new AgentPlanError(`--limit must be a positive whole number, got "${value}".`);
-  }
-  return limit;
+/** A commander parser for an option whose value must be a positive whole number. */
+export function positiveInteger(flag: string): (value: string) => number {
+  return (value) => {
+    const number = Number(value);
+    if (!Number.isInteger(number) || number < 1) {
+      throw new AgentPlanError(`${flag} must be a positive whole number, got "${value}".`);
+    }
+    return number;
+  };
 }
+
+/** Parses a `--limit` value, which must be a positive whole number. */
+export const parseLimit = positiveInteger("--limit");
 
 export function registerLs(program: Command): void {
   program

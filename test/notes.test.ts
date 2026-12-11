@@ -158,6 +158,20 @@ describe("notes in search and show", () => {
     ]);
   });
 
+  test("search says how many matching lines it left out, and --matches shows them", async () => {
+    await using repo = await createRepoWithDocs();
+    await note(repo, BILLING, "Charges retry three times");
+
+    const byDefault = await apl(repo.dir, ["search", "billing", "charges"]);
+    const more = await apl(repo.dir, ["search", "billing", "charges", "--matches", "3", "--json"]);
+
+    expect(byDefault.stdout).toContain("+1 more matching line, 1 in notes (--matches 3)");
+    expect(JSON.parse(more.stdout).files[0]).toMatchObject({
+      matches: expect.arrayContaining([expect.objectContaining({ source: "note" })]),
+      more: { body: 0, notes: 0 },
+    });
+  });
+
   test("show points at a doc's notes without printing them, except in a section", async () => {
     await using repo = await createRepoWithDocs();
     await note(repo, BILLING, "Secret history");

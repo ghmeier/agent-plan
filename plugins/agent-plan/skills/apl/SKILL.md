@@ -11,7 +11,7 @@ Plans, research, and handoffs live in `.apl/`, a directory shared by every check
 
 `.apl` is git-ignored (and a symlink outside the main checkout), so Grep and Glob skip it unless you point them at it. Before writing a new doc, look for existing ones:
 
-- `apl search <keywords>` finds docs that contain every keyword in their path, title, tags, body, or notes, and prints up to 2 matching lines from each with their line numbers (or the note's date). Narrow it with `--type plan`, `--status active`, or `--tag billing`.
+- `apl search <keywords>` finds docs that contain every keyword in their path, title, tags, body, or notes, and prints up to 2 matching lines from each with their line numbers (or the note's date); when more lines matched it says how many, and how many are in notes; pass the `--matches <n>` it suggests to see them. Narrow it with `--type plan`, `--status active`, or `--tag billing`.
 - `apl ls` lists docs newest first with type, title, status, and tags, and takes the same filters.
 - `apl show <path>` prints a doc. For a long doc, run `apl show <path> --outline` to list its headings, then `apl show <path> --section "<heading>"` to print only the part you need.
 - `apl log <path>` prints a doc's notes, newest first: the decisions and progress recorded while the work happened. Read them when you need to know why the plan says what it does or how far the work got.
