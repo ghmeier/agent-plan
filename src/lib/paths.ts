@@ -4,13 +4,34 @@ import { AgentPlanError, NotARepoError } from "./errors";
 import { execGit, runGit } from "./git";
 
 /**
+ * Caches an async lookup by its key for the life of the process. For facts
+ * about a repository that no apl command changes, such as where its git
+ * directory and main checkout are, which several steps of one command each
+ * need and would otherwise each ask git for.
+ */
+function cachedByKey<T>(lookup: (key: string) => Promise<T>): (key: string) => Promise<T> {
+  const cache = new Map<string, Promise<T>>();
+  return (key) => {
+    let result = cache.get(key);
+    if (!result) {
+      result = lookup(key);
+      cache.set(key, result);
+    }
+    return result;
+  };
+}
+
+/**
  * Returns the checkout that contains `startDir`. From inside the store
  * worktree itself (someone `cd`s into `.apl/`, which git sees as its own
  * worktree), returns the main checkout instead, since the store is not a
  * checkout of the code.
  */
 export async function findRepoRoot(startDir?: string): Promise<string> {
-  const cwd = path.resolve(startDir ?? process.cwd());
+  return repoRootOf(path.resolve(startDir ?? process.cwd()));
+}
+
+const repoRootOf = cachedByKey(async (cwd: string): Promise<string> => {
   const toplevel = await runGit(["rev-parse", "--show-toplevel"], cwd);
   if (toplevel.exitCode !== 0) throw new NotARepoError();
 
@@ -20,7 +41,7 @@ export async function findRepoRoot(startDir?: string): Promise<string> {
     return getMainWorktreeRoot(root);
   }
   return root;
-}
+});
 
 export async function realpathSafe(p: string): Promise<string> {
   try {
@@ -82,19 +103,20 @@ export async function getStoreDir(repoRoot: string): Promise<string> {
 
 /** Returns the absolute path to the shared git directory (same as .git in main checkout,
  * or the common parent .git when called from a secondary worktree). */
-export async function getGitCommonDir(repoRoot: string): Promise<string> {
-  return execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], repoRoot);
-}
+export const getGitCommonDir = cachedByKey(
+  (repoRoot: string): Promise<string> =>
+    execGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], repoRoot),
+);
 
 /** The main worktree: the first entry from `git worktree list`, which is the git directory itself in a bare repo. */
-async function getMainWorktree(repoRoot: string): Promise<{ path: string; bare: boolean }> {
+const getMainWorktree = cachedByKey(async (repoRoot: string) => {
   const output = await execGit(["worktree", "list", "--porcelain"], repoRoot);
   const [firstEntry = ""] = output.split("\n\n");
   const lines = firstEntry.split("\n");
   const worktreeLine = lines.find((l) => l.startsWith("worktree "));
   if (!worktreeLine) throw new Error(`Could not find main worktree from ${repoRoot}`);
   return { path: worktreeLine.slice("worktree ".length).trim(), bare: lines.includes("bare") };
-}
+});
 
 /** Returns the root directory of the main worktree (the first entry from `git worktree list`). */
 export async function getMainWorktreeRoot(repoRoot: string): Promise<string> {
