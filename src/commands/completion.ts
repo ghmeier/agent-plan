@@ -113,10 +113,10 @@ _apl_completions() {
         --status) COMPREPLY=($(compgen -W "$(apl __complete statuses 2>/dev/null)" -- "$cur")) ;;
         --tag)    COMPREPLY=($(compgen -W "$(apl __complete tags 2>/dev/null)" -- "$cur")) ;;
         --type)   COMPREPLY=($(compgen -W "$(apl __complete types 2>/dev/null)" -- "$cur")) ;;
-        --path|--limit) ;;
+        --path|--limit|--matches) ;;
         *)
           if [[ "$cur" == -* ]]; then
-            COMPREPLY=($(compgen -W "--json --type --status --tag --path --limit" -- "$cur"))
+            COMPREPLY=($(compgen -W "--json --type --status --tag --path --limit --matches" -- "$cur"))
           fi
           ;;
       esac
@@ -268,6 +268,7 @@ _apl() {
             '--tag[Filter by tag]:tag:($(apl __complete tags 2>/dev/null))' \\
             '--path[Only search under this directory]:dir:()' \\
             '--limit[Show at most this many docs]:number:()' \\
+            '--matches[Show at most this many matching lines from each doc]:number:()' \\
             '*:term:()'
           ;;
         new)
@@ -366,6 +367,7 @@ complete -c apl -n '__fish_seen_subcommand_from diff' -a '(apl __complete files 
 complete -c apl -n '__fish_seen_subcommand_from ls' -l short  -d 'Filename-only output'
 complete -c apl -n '__fish_seen_subcommand_from ls' -l branch -r -d 'Only docs linked to this branch'
 complete -c apl -n '__fish_seen_subcommand_from search' -l path -r -d 'Only search under this directory'
+complete -c apl -n '__fish_seen_subcommand_from search' -l matches -r -d 'Show at most this many matching lines from each doc'
 complete -c apl -n '__fish_seen_subcommand_from ls search' -l json   -d 'Output in JSON format'
 complete -c apl -n '__fish_seen_subcommand_from ls search' -l status -d 'Filter by status'
 complete -c apl -n '__fish_seen_subcommand_from ls search' -l tag    -d 'Filter by tag'

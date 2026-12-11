@@ -11,6 +11,7 @@ import {
   findDocs,
   type PlanEntry,
   parseLimit,
+  positiveInteger,
   printDocTable,
   warnIfLimited,
 } from "./ls";
@@ -18,6 +19,8 @@ import {
 export interface SearchOptions extends DocFilters {
   json?: boolean;
   limit?: number;
+  /** How many matching lines to show for each doc. */
+  matches?: number;
 }
 
 /** A matching line from a doc's body, or from one of its notes. */
@@ -30,7 +33,7 @@ export interface SearchResult extends PlanEntry {
 }
 
 const DEFAULT_LIMIT = 20;
-const MATCHES_PER_DOC = 2;
+const DEFAULT_MATCHES = 2;
 const MAX_LINE_LENGTH = 160;
 /** How much text to keep ahead of the first match when a long line has to be cut. */
 const LEAD_IN = 40;
@@ -67,6 +70,7 @@ function bestMatchingLines(
   body: string,
   notes: Note[],
   terms: string[],
+  limit: number,
 ): LineMatch[] {
   const firstBodyLine = content.slice(0, content.length - body.length).split("\n").length;
   const hitsIn = (text: string) => {
@@ -92,7 +96,7 @@ function bestMatchingLines(
   return candidates
     .filter((candidate) => candidate.hits > 0)
     .sort((a, b) => b.hits - a.hits || a.order - b.order)
-    .slice(0, MATCHES_PER_DOC)
+    .slice(0, limit)
     .sort((a, b) => a.order - b.order)
     .map(({ match }) => ({ ...match, text: excerpt(match.text, terms) }));
 }
@@ -106,6 +110,7 @@ export async function searchDocs(
   storeDir: string,
   terms: string[],
   filters: DocFilters = {},
+  matchesPerDoc: number = DEFAULT_MATCHES,
 ): Promise<SearchResult[]> {
   const needles = terms.map((term) => term.toLowerCase());
   const titleMatches: SearchResult[] = [];
@@ -120,7 +125,10 @@ export async function searchDocs(
     const searchable = [body, ...notes.map((note) => note.text)].join("\n").toLowerCase();
     if (!needles.every((n) => metadata.includes(n) || searchable.includes(n))) continue;
 
-    const result = { ...entry, matches: bestMatchingLines(entry.content, body, notes, needles) };
+    const result = {
+      ...entry,
+      matches: bestMatchingLines(entry.content, body, notes, needles, matchesPerDoc),
+    };
     if (needles.every((n) => metadata.includes(n))) titleMatches.push(result);
     else bodyMatches.push(result);
   }
@@ -143,6 +151,7 @@ export async function runSearch(
     storeDir,
     terms.filter((term) => term.trim() !== ""),
     options,
+    options.matches,
   );
   const shown = all.slice(0, options.limit ?? DEFAULT_LIMIT);
 
@@ -177,6 +186,11 @@ export function registerSearch(program: Command): void {
     .option("--status <status>", "Filter by status")
     .option("--tag <tag>", "Filter by tag")
     .option("--limit <n>", `Show at most this many docs (default ${DEFAULT_LIMIT})`, parseLimit)
+    .option(
+      "--matches <n>",
+      `Show at most this many matching lines from each doc (default ${DEFAULT_MATCHES})`,
+      positiveInteger("--matches"),
+    )
     .option("--json", "Output in JSON format")
     .action(async (terms: string[], options: SearchOptions) => {
       await runSearch(terms, options);

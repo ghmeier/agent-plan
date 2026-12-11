@@ -158,6 +158,19 @@ describe("notes in search and show", () => {
     ]);
   });
 
+  test("search --matches shows a note that body lines would otherwise crowd out", async () => {
+    await using repo = await createRepoWithDocs();
+    await note(repo, BILLING, "Charges retry three times");
+
+    const byDefault = await apl(repo.dir, ["search", "billing", "charges", "--json"]);
+    const more = await apl(repo.dir, ["search", "billing", "charges", "--matches", "3", "--json"]);
+
+    const sources = (stdout: string) =>
+      JSON.parse(stdout).files[0].matches.map((m: { source: string }) => m.source);
+    expect(sources(byDefault.stdout)).not.toContain("note");
+    expect(sources(more.stdout)).toContain("note");
+  });
+
   test("show points at a doc's notes without printing them, except in a section", async () => {
     await using repo = await createRepoWithDocs();
     await note(repo, BILLING, "Secret history");
