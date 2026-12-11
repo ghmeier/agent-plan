@@ -20,7 +20,7 @@ _apl_completions() {
     prev="\${COMP_WORDS[COMP_CWORD-1]}"
   fi
 
-  local subcommands="init new add commit sync pull status log show ls search diff types link unlink links set completion"
+  local subcommands="init new add commit sync pull status note log show ls search diff types link unlink links set completion"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     COMPREPLY=($(compgen -W "$subcommands" -- "$cur"))
@@ -44,9 +44,19 @@ _apl_completions() {
       esac
       ;;
     log)
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=($(compgen -W "-n --links --json" -- "$cur"))
-      else
+      case "$prev" in
+        -n|--limit|--since) ;;
+        *)
+          if [[ "$cur" == -* ]]; then
+            COMPREPLY=($(compgen -W "-n --limit --since --json" -- "$cur"))
+          else
+            COMPREPLY=($(compgen -W "$(apl __complete files "$cur" 2>/dev/null)" -- "$cur"))
+          fi
+          ;;
+      esac
+      ;;
+    note)
+      if [[ $COMP_CWORD -eq 2 ]]; then
         COMPREPLY=($(compgen -W "$(apl __complete files "$cur" 2>/dev/null)" -- "$cur"))
       fi
       ;;
@@ -189,7 +199,8 @@ _apl() {
         'sync:Sync with remote'
         'pull:Pull doc changes without pushing'
         'status:Show uncommitted docs and remote status'
-        'log:Show commit history'
+        'note:Record a note about a doc'
+        'log:Show notes about docs'
         'show:Show a doc'
         'ls:List docs'
         'search:Find docs by keyword'
@@ -217,10 +228,15 @@ _apl() {
           ;;
         log)
           _arguments \\
-            '-n[Limit number of commits]:number:()' \\
-            '--links[Include link commits]' \\
+            {-n,--limit}'[Show at most this many notes]:number:()' \\
+            '--since[Only notes written on or after this date]:date:()' \\
             '--json[Output in JSON format]' \\
             '::doc:($(apl __complete files 2>/dev/null))'
+          ;;
+        note)
+          _arguments \\
+            ':doc:($(apl __complete files 2>/dev/null))' \\
+            '*:text:()'
           ;;
         diff)
           _arguments \\
@@ -324,7 +340,8 @@ complete -c apl -n '__fish_use_subcommand' -a commit     -d 'Commit pending chan
 complete -c apl -n '__fish_use_subcommand' -a sync       -d 'Sync with remote'
 complete -c apl -n '__fish_use_subcommand' -a pull       -d 'Pull doc changes without pushing'
 complete -c apl -n '__fish_use_subcommand' -a status     -d 'Show uncommitted docs and remote status'
-complete -c apl -n '__fish_use_subcommand' -a log        -d 'Show commit history'
+complete -c apl -n '__fish_use_subcommand' -a note       -d 'Record a note about a doc'
+complete -c apl -n '__fish_use_subcommand' -a log        -d 'Show notes about docs'
 complete -c apl -n '__fish_use_subcommand' -a show       -d 'Show a doc'
 complete -c apl -n '__fish_use_subcommand' -a ls         -d 'List docs'
 complete -c apl -n '__fish_use_subcommand' -a search     -d 'Find docs by keyword'
@@ -346,10 +363,10 @@ complete -c apl -n '__fish_seen_subcommand_from show' -l branch -r -d 'Show the 
 complete -c apl -n '__fish_seen_subcommand_from show' -a '(apl __complete files 2>/dev/null)'
 
 # log
-complete -c apl -n '__fish_seen_subcommand_from log' -s n    -d 'Limit number of commits'
-complete -c apl -n '__fish_seen_subcommand_from log' -l links -d 'Include link commits'
+complete -c apl -n '__fish_seen_subcommand_from log' -s n -l limit -r -d 'Show at most this many notes'
+complete -c apl -n '__fish_seen_subcommand_from log' -l since -r -d 'Only notes written on or after this date'
 complete -c apl -n '__fish_seen_subcommand_from log' -l json -d 'Output in JSON format'
-complete -c apl -n '__fish_seen_subcommand_from log' -a '(apl __complete files 2>/dev/null)'
+complete -c apl -n '__fish_seen_subcommand_from log note' -a '(apl __complete files 2>/dev/null)'
 
 # diff
 complete -c apl -n '__fish_seen_subcommand_from diff' -l json -d 'Output in JSON format'

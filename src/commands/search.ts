@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { readConfig } from "../lib/config";
 import { AgentPlanError } from "../lib/errors";
 import { parseFrontmatter } from "../lib/frontmatter";
+import { type Note, readNotes } from "../lib/notes";
 import { info } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
 import { ensureStore } from "../lib/worktree";
@@ -19,10 +20,10 @@ export interface SearchOptions extends DocFilters {
   limit?: number;
 }
 
-export interface LineMatch {
-  line: number;
-  text: string;
-}
+/** A matching line from a doc's body, or from one of its notes. */
+export type LineMatch =
+  | { source: "body"; line: number; text: string }
+  | { source: "note"; date: string; text: string };
 
 export interface SearchResult extends PlanEntry {
   matches: LineMatch[];
@@ -57,27 +58,49 @@ function excerpt(text: string, terms: string[]): string {
   return `${start > 0 ? "…" : ""}${trimmed.slice(start, end)}${end < trimmed.length ? "…" : ""}`;
 }
 
-/** The body lines that best show why a doc matched: those with the most distinct terms, in file order. */
-function bestMatchingLines(content: string, body: string, terms: string[]): LineMatch[] {
+/**
+ * The lines that best show why a doc matched: those with the most distinct
+ * terms. Body lines come first in file order, then note lines, newest first.
+ */
+function bestMatchingLines(
+  content: string,
+  body: string,
+  notes: Note[],
+  terms: string[],
+): LineMatch[] {
   const firstBodyLine = content.slice(0, content.length - body.length).split("\n").length;
-
-  const scored = body.split("\n").flatMap((text, index) => {
+  const hitsIn = (text: string) => {
     const lower = text.toLowerCase();
-    const hits = terms.filter((term) => lower.includes(term)).length;
-    return hits > 0 ? [{ line: firstBodyLine + index, text, hits }] : [];
-  });
+    return terms.filter((term) => lower.includes(term)).length;
+  };
 
-  return scored
-    .sort((a, b) => b.hits - a.hits || a.line - b.line)
+  const bodyLines = body.split("\n").map((text, index) => ({
+    match: { source: "body" as const, line: firstBodyLine + index, text },
+    hits: hitsIn(text),
+  }));
+  const noteLines = notes.flatMap((note) =>
+    note.text.split("\n").map((text) => ({
+      match: { source: "note" as const, date: note.date, text },
+      hits: hitsIn(text),
+    })),
+  );
+  const candidates = [...bodyLines, ...noteLines].map((candidate, order) => ({
+    ...candidate,
+    order,
+  }));
+
+  return candidates
+    .filter((candidate) => candidate.hits > 0)
+    .sort((a, b) => b.hits - a.hits || a.order - b.order)
     .slice(0, MATCHES_PER_DOC)
-    .sort((a, b) => a.line - b.line)
-    .map(({ line, text }) => ({ line, text: excerpt(text, terms) }));
+    .sort((a, b) => a.order - b.order)
+    .map(({ match }) => ({ ...match, text: excerpt(match.text, terms) }));
 }
 
 /**
  * Docs containing every term, case-insensitively, anywhere in their path,
- * title, tags, or body. Docs whose path, title, and tags alone contain every
- * term rank first; within each rank docs stay most recently updated first.
+ * title, tags, body, or notes. Docs whose path, title, and tags alone contain
+ * every term rank first; within each rank docs stay most recently updated first.
  */
 export async function searchDocs(
   storeDir: string,
@@ -88,13 +111,16 @@ export async function searchDocs(
   const titleMatches: SearchResult[] = [];
   const bodyMatches: SearchResult[] = [];
 
+  const notesByDoc = Map.groupBy(await readNotes(storeDir), (note) => note.doc);
+
   for (const entry of await findDocs(storeDir, filters)) {
     const metadata = metadataText(entry);
     const body = parseFrontmatter(entry.content).content;
-    const lowerBody = body.toLowerCase();
-    if (!needles.every((n) => metadata.includes(n) || lowerBody.includes(n))) continue;
+    const notes = notesByDoc.get(entry.file) ?? [];
+    const searchable = [body, ...notes.map((note) => note.text)].join("\n").toLowerCase();
+    if (!needles.every((n) => metadata.includes(n) || searchable.includes(n))) continue;
 
-    const result = { ...entry, matches: bestMatchingLines(entry.content, body, needles) };
+    const result = { ...entry, matches: bestMatchingLines(entry.content, body, notes, needles) };
     if (needles.every((n) => metadata.includes(n))) titleMatches.push(result);
     else bodyMatches.push(result);
   }
@@ -131,7 +157,13 @@ export async function runSearch(
     return shown;
   }
 
-  printDocTable(shown, (entry) => entry.matches.map((match) => `  L${match.line}: ${match.text}`));
+  printDocTable(shown, (entry) =>
+    entry.matches.map((match) =>
+      match.source === "body"
+        ? `  L${match.line}: ${match.text}`
+        : `  note ${match.date.slice(0, 10)}: ${match.text}`,
+    ),
+  );
   warnIfLimited(shown.length, all.length);
   return shown;
 }
@@ -139,7 +171,7 @@ export async function runSearch(
 export function registerSearch(program: Command): void {
   program
     .command("search <terms...>")
-    .description("Find docs containing every term in their path, title, tags, or body")
+    .description("Find docs containing every term in their path, title, tags, body, or notes")
     .option("--path <dir>", "Only search docs under this directory")
     .option("--type <type>", "Filter by doc type (see 'apl types')")
     .option("--status <status>", "Filter by status")

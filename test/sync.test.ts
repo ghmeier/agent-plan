@@ -70,7 +70,7 @@ describe("apl sync", () => {
       await apl(repo.dir, ["sync"]);
 
       expect(await git(remote.dir, ["show", "apl:draft.md"])).toBe("# Draft");
-      expect(await planLogMessages(repo, ["-n", "1"])).toEqual(["Update draft.md"]);
+      expect(await planLogMessages(repo, { limit: 1 })).toEqual(["Update draft.md"]);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

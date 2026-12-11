@@ -57,7 +57,7 @@ describe("apl add", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("Added 1 file(s)");
     expect(await showRaw(repo, "plan.md")).toBe("# Plan\n");
-    expect(await planLogMessages(repo, ["-n", "1"])).toEqual(["Add plan.md"]);
+    expect(await planLogMessages(repo, { limit: 1 })).toEqual(["Add plan.md"]);
   });
 
   test("add with several files stores them all in one commit", async () => {
@@ -78,7 +78,7 @@ describe("apl add", () => {
 
     await apl(repo.dir, ["add", "plan.md", "-m", "Draft auth plan"]);
 
-    expect(await planLogMessages(repo, ["-n", "1"])).toEqual(["Draft auth plan"]);
+    expect(await planLogMessages(repo, { limit: 1 })).toEqual(["Draft auth plan"]);
   });
 
   test("add from a subdirectory stores the file at its repo-relative path", async () => {
@@ -132,7 +132,7 @@ describe("apl add", () => {
 
     expect(result.exitCode).toBe(0);
     expect((await apl(repo.dir, ["ls", "--short"])).stdout).toBe("auth/plan.md\n");
-    expect(await planLogMessages(repo, ["-n", "1"])).toEqual(["Add auth/plan.md"]);
+    expect(await planLogMessages(repo, { limit: 1 })).toEqual(["Add auth/plan.md"]);
   });
 
   test("add with unchanged content reports nothing to commit", async () => {
@@ -183,7 +183,7 @@ describe("editing plans in .apl/ and committing", () => {
     expect(commit.exitCode).toBe(0);
     expect(commit.stdout).toContain("Committed doc changes");
     expect(after.stdout).toBe("No changes\n");
-    expect(await planLogMessages(repo, ["-n", "1"])).toEqual(["Add a step"]);
+    expect(await planLogMessages(repo, { limit: 1 })).toEqual(["Add a step"]);
   });
 
   test("commit records new and deleted files with a message naming them", async () => {
@@ -196,7 +196,7 @@ describe("editing plans in .apl/ and committing", () => {
 
     expect((await apl(repo.dir, ["ls", "--short"])).stdout).toBe("new.md\n");
     expect((await apl(repo.dir, ["diff"])).stdout).toBe("No changes\n");
-    expect(await planLogMessages(repo, ["-n", "1"])).toEqual(["Update new.md, old.md"]);
+    expect(await planLogMessages(repo, { limit: 1 })).toEqual(["Update new.md, old.md"]);
   });
 
   test("commit's default message names the first three files and counts the rest", async () => {
@@ -207,7 +207,7 @@ describe("editing plans in .apl/ and committing", () => {
 
     await apl(repo.dir, ["commit"]);
 
-    expect(await planLogMessages(repo, ["-n", "1"])).toEqual([
+    expect(await planLogMessages(repo, { limit: 1 })).toEqual([
       "Update a.md, b.md, c.md and 2 more",
     ]);
   });
@@ -223,7 +223,7 @@ describe("editing plans in .apl/ and committing", () => {
 
     expect(add.exitCode).toBe(0);
     expect(commit.exitCode).toBe(0);
-    expect(await planLogMessages(repo, ["-n", "2"])).toEqual(["Update edited.md", "Add added.md"]);
+    expect(await planLogMessages(repo, { limit: 2 })).toEqual(["Update edited.md", "Add added.md"]);
   });
 
   test("commit leaves files over 1 MB uncommitted and says so", async () => {

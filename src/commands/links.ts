@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { docCommitsSince, formatLogEntry, type LogEntry } from "../lib/commits";
 import { readConfig } from "../lib/config";
 import { AgentPlanError } from "../lib/errors";
 import {
@@ -13,7 +14,6 @@ import { withStoreLock } from "../lib/lock";
 import { info, printTable } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
 import { ensureStore, operationInProgress } from "../lib/worktree";
-import { formatLogEntry, getLogFromWorktree, type LogEntry } from "./log";
 
 export interface LinksOptions {
   /** A branch name, or true when `--branch` was passed without one. */
@@ -112,7 +112,7 @@ export async function listLinkEdits(
 
     const linkCommit = await findFirstLinkCommit(storeDir, link);
     if (!linkCommit) return [];
-    return getLogFromWorktree(storeDir, doc, undefined, { after: linkCommit });
+    return docCommitsSince(storeDir, doc, linkCommit);
   });
 
   if (options.json) {

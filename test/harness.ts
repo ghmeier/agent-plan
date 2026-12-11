@@ -214,18 +214,19 @@ export async function addPlan(
   if (result.exitCode !== 0) throw new Error(`apl add ${planPath} failed: ${result.stderr}`);
 }
 
-export interface LogEntry {
-  hash: string;
-  message: string;
-  date: string;
-  author: string;
-}
-
-/** Commit messages on the docs branch, newest first, read through `apl log --json`. */
-export async function planLogMessages(repo: Repo, args: string[] = []): Promise<string[]> {
-  const result = await apl(repo.dir, ["log", "--json", ...args]);
-  const { entries } = JSON.parse(result.stdout) as { entries: LogEntry[] };
-  return entries.map((entry) => entry.message);
+/**
+ * Commit subjects on the docs branch, newest first, leaving out the commits
+ * that record links unless `links` is set.
+ */
+export async function planLogMessages(
+  repo: Repo,
+  options: { limit?: number; links?: boolean } = {},
+): Promise<string[]> {
+  const args = ["log", "--format=%s"];
+  if (!options.links) args.push("--invert-grep", "--grep=^Code-Branch: ");
+  if (options.limit !== undefined) args.push("-n", String(options.limit));
+  const output = await git(repo.storeDir, args);
+  return output === "" ? [] : output.split("\n");
 }
 
 /** A second checkout of `repo`, as created by `git worktree add` or `wt`. */
