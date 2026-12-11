@@ -38,15 +38,15 @@ Edit existing docs in place with normal file tools. Keep `status` current as wor
 
 ## Record decisions and progress as notes
 
-A plan describes the current design, not its history. Don't add a decision log, changelog, or progress log section to a doc. Record each of these with `apl note` instead:
+A plan describes the current design, not its history. Don't add a decision log, changelog, or progress log section to a doc. Record each of these as a note with `apl log <path> -m` instead:
 
 - a decision the user made, with the reason and the options that lost;
 - progress: a PR opened or merged, CI results, a review round and what it found;
 - a measurement, a bug found along the way, or a follow-up left for later.
 
 ```bash
-apl note plan/billing/stripe-retries "The user chose one PR over three: the migration and backfill have to ship together."
-apl note plan/billing/stripe-retries - <<'NOTE'
+apl log plan/billing/stripe-retries -m "The user chose one PR over three: the migration and backfill have to ship together."
+apl log plan/billing/stripe-retries -m - <<'NOTE'
 Review round 2: found a double-charge race in the retry worker; fixed in the same PR.
 NOTE
 ```
