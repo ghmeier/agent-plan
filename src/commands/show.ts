@@ -12,6 +12,7 @@ import {
   type BranchLink,
   branchOrCurrent,
   currentLinkOfBranch,
+  docPathForLookup,
   linksOfDoc,
   readRecordedLinks,
 } from "../lib/links";
@@ -94,11 +95,6 @@ async function countNotes(storeDir: string, options: ShowOptions): Promise<Map<s
   return counts;
 }
 
-/** The note count for a doc path as the user typed it, which can leave off `.md`. */
-function notesOf(noteCounts: Map<string, number>, planPath: string): number {
-  return noteCounts.get(planPath) ?? noteCounts.get(`${planPath}.md`) ?? 0;
-}
-
 /**
  * Prints one doc, or with `--json` returns what it would print so a caller
  * can wrap it. `links` and `noteCounts` are read once by the caller, which
@@ -151,7 +147,7 @@ async function renderDoc(
         meta,
         body,
         links: linksOfDoc(links, planPath),
-        notes: notesOf(noteCounts, planPath),
+        notes: noteCounts.get(planPath) ?? 0,
       },
     };
   }
@@ -163,7 +159,7 @@ async function renderDoc(
     process.stdout.write(content);
   }
 
-  const notes = notesOf(noteCounts, planPath);
+  const notes = noteCounts.get(planPath) ?? 0;
   if (notes > 0) {
     if (!content.endsWith("\n")) console.log();
     console.log(colors.dim(`\n${notes} ${notes === 1 ? "note" : "notes"}: apl log ${planPath}`));
@@ -191,8 +187,11 @@ export async function showPlan(
   const storeDir = await ensureStore(repoRoot, config);
 
   const links = options.json ? await readRecordedLinks(storeDir) : [];
+  // Its path in the store, so links and notes, which are filed under that
+  // path, are found however the user typed it.
+  const docPath = await docPathForLookup(storeDir, planPath);
   const noteCounts = await countNotes(storeDir, options);
-  const { content, json } = await renderDoc(storeDir, planPath, options, links, noteCounts);
+  const { content, json } = await renderDoc(storeDir, docPath, options, links, noteCounts);
   if (json) console.log(JSON.stringify(json));
   return content;
 }

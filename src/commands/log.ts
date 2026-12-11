@@ -20,13 +20,21 @@ export interface LogOptions {
   json?: boolean;
 }
 
-/** Parses a `--since` value: a date such as 2026-11-07, or a full timestamp. */
-function parseSince(value: string): number {
+/**
+ * Returns a test for whether a note was written on or after a `--since`
+ * value. A bare date such as 2026-11-07 is compared with the date the note
+ * shows, in its author's time zone, so a note never shows a date before the
+ * one asked for. A full timestamp is compared as an instant.
+ */
+function writtenSince(value: string): (note: Note) => boolean {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value))) {
+    return (note) => note.date.slice(0, 10) >= value;
+  }
   const time = Date.parse(value);
   if (Number.isNaN(time)) {
     throw new AgentPlanError(`--since must be a date like 2026-11-07, got "${value}".`);
   }
-  return time;
+  return (note) => Date.parse(note.date) >= time;
 }
 
 /**
@@ -54,21 +62,22 @@ export async function addNote(docInput: string, message: string): Promise<void> 
 
 /**
  * The notes about one doc, or about every doc, newest first. A doc that has
- * since been deleted still has its notes, so a missing file is not an error.
+ * since been deleted still has its notes, so a missing file is not an error,
+ * and its path matches with or without `.md` as it would if it existed.
  */
 export async function listNotes(
   docInput: string | undefined,
   options: LogOptions = {},
 ): Promise<Note[]> {
-  const since = options.since === undefined ? undefined : parseSince(options.since);
+  const since = options.since === undefined ? undefined : writtenSince(options.since);
   const repoRoot = await findRepoRoot();
   const storeDir = await ensureStore(repoRoot, await readConfig(repoRoot));
   const doc = docInput === undefined ? undefined : await docPathForLookup(storeDir, docInput);
 
   const all = (await readNotes(storeDir)).filter(
     (note) =>
-      (doc === undefined || note.doc === doc) &&
-      (since === undefined || Date.parse(note.date) >= since),
+      (doc === undefined || note.doc === doc || note.doc === `${doc}.md`) &&
+      (since === undefined || since(note)),
   );
   const limit = options.limit ?? DEFAULT_LIMIT;
   const shown = all.slice(0, limit);
