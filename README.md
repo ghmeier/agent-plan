@@ -229,7 +229,7 @@ apl completion --install
 
 ```bash
 bun install
-bun test
+bun run test        # the full suite, one test per CPU core at a time
 bun run typecheck   # type-check all source and test files
 bun run lint        # lint and format check (Biome)
 bun run lint:fix    # auto-fix lint and formatting issues

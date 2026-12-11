@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, rename } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   addOrigin,
@@ -9,6 +9,7 @@ import {
   createRemote,
   createRepo,
   type Repo,
+  readLinks,
 } from "./harness";
 
 /** Tests that sync through a remote can pass bun's 5s default while every test file runs at once. */
@@ -75,6 +76,14 @@ describe("apl log -m", () => {
     expect(result.exitCode).not.toBe(0);
     expect(await readNotes(repo)).toEqual([]);
   });
+
+  test("a note that quotes a link record's trailers doesn't link the doc", async () => {
+    await using repo = await createRepoWithDocs();
+
+    await note(repo, BILLING, `Copied from the log:\nCode-Branch: main\nLinked-Doc: ${BILLING}`);
+
+    expect(await readLinks(repo)).toEqual([]);
+  });
 });
 
 describe("apl log", () => {
@@ -97,6 +106,31 @@ describe("apl log", () => {
     ]);
     expect(total).toBe(3);
     expect(text.stdout).toContain(`· ${INVOICES}\nSecond`);
+  });
+
+  test("--since a date leaves out notes from the day before in their author's time zone", async () => {
+    await using repo = await createRepoWithDocs();
+    for (const [date, text] of [
+      ["2026-11-06T20:00:00-08:00", "Evening before"],
+      ["2026-11-07T09:00:00-08:00", "Morning of"],
+    ] as const) {
+      await apl(repo.dir, ["log", BILLING, "-m", text], { env: { GIT_AUTHOR_DATE: date } });
+    }
+
+    const notes = await readNotes(repo, ["--since", "2026-11-07"]);
+
+    expect(notes.map((n) => n.text)).toEqual(["Morning of"]);
+  });
+
+  test("a deleted doc's notes are still listed by its path without .md", async () => {
+    await using repo = await createRepoWithDocs();
+    await note(repo, BILLING, "Kept after the doc is gone");
+    await rm(join(repo.storeDir, BILLING));
+    await apl(repo.dir, ["commit"]);
+
+    const notes = await readNotes(repo, ["plan/billing"]);
+
+    expect(notes.map((n) => n.text)).toEqual(["Kept after the doc is gone"]);
   });
 
   test("notes follow a doc that was renamed after they were written", async () => {
@@ -179,7 +213,7 @@ describe("notes in search and show", () => {
 
     const whole = await apl(repo.dir, ["show", BILLING]);
     const section = await apl(repo.dir, ["show", BILLING, "--section", "Billing"]);
-    const json = await apl(repo.dir, ["show", BILLING, "--json"]);
+    const json = await apl(repo.dir, ["show", `.apl/${BILLING}`, "--json"]);
 
     expect(whole.stdout).toEndWith(`2 notes: apl log ${BILLING}\n`);
     expect(whole.stdout).not.toContain("Secret history");

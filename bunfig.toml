@@ -3,3 +3,7 @@ preload = ["./test/setup.ts"]
 # Every test builds its own repos in its own temp directory and drives the CLI
 # as a subprocess, so tests share no state and can run at the same time.
 concurrentTestGlob = "**/*.test.ts"
+# How many run at once is set by `--max-concurrency` in package.json's test
+# scripts, because bunfig has no setting for it. Bun's default of 20 starts
+# more CLI and git processes than a laptop has cores, and each test then
+# slows until it passes the 5s timeout.

@@ -14,7 +14,7 @@ import path from "node:path";
 import type { PlanConfig } from "../types";
 import { AgentPlanError, NotInitializedError, StorePathOccupiedError } from "./errors";
 import { readText, readTextIfExists } from "./fs";
-import { branchExists, execGit, gitPath, runGit } from "./git";
+import { branchExists, execGit, runGit } from "./git";
 import { warn } from "./output";
 import { getGitCommonDir, getStoreDir, getStoreLink, realpathSafe, STORE_LINK_NAME } from "./paths";
 
@@ -272,8 +272,20 @@ const IN_PROGRESS_OPERATIONS = [
 export async function operationInProgress(
   storeDir: string,
 ): Promise<(typeof IN_PROGRESS_OPERATIONS)[number] | null> {
-  for (const operation of IN_PROGRESS_OPERATIONS) {
-    if (await pathExists(await gitPath(storeDir, operation.marker))) return operation;
+  // One rev-parse resolves every marker, printing one path per line in order.
+  const markerPaths = (
+    await execGit(
+      [
+        "rev-parse",
+        "--path-format=absolute",
+        ...IN_PROGRESS_OPERATIONS.flatMap(({ marker }) => ["--git-path", marker]),
+      ],
+      storeDir,
+    )
+  ).split("\n");
+  for (const [index, operation] of IN_PROGRESS_OPERATIONS.entries()) {
+    const markerPath = markerPaths[index];
+    if (markerPath && (await pathExists(markerPath))) return operation;
   }
   return null;
 }

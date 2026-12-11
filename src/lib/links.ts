@@ -213,6 +213,20 @@ const LOG_FIELD_SEP = "\x1f";
 const LOG_RECORD_SEP = "\x1e";
 const TRAILER_LINE = /^([A-Za-z-]+): (.*)$/;
 
+/**
+ * The lines of a commit message's last paragraph, where its trailers are.
+ * Earlier paragraphs are prose, such as a note's text, which can quote a
+ * link record without being one.
+ */
+function trailerLines(message: string): string[] {
+  return (
+    message
+      .trimEnd()
+      .split(/\n\s*\n/)
+      .at(-1) ?? ""
+  ).split("\n");
+}
+
 interface LinkHistory {
   /** One per branch name, oldest first, including links whose docs were all unlinked. */
   links: BranchLink[];
@@ -251,8 +265,7 @@ async function readLinkHistory(storeDir: string): Promise<LinkHistory> {
     const [date, message] = record.trim().split(LOG_FIELD_SEP);
     if (!date || !message) continue;
 
-    const trailers = message
-      .split("\n")
+    const trailers = trailerLines(message)
       .map((line) => TRAILER_LINE.exec(line))
       .filter((match) => match !== null)
       .map((match) => ({ key: match[1], value: (match[2] ?? "").trim() }));
@@ -511,7 +524,8 @@ export async function findFirstLinkCommit(
   const branchLine = `${TRAILER.branch}: ${link.branch}`;
   for (const record of output.split(LOG_RECORD_SEP)) {
     const [hash, date, message] = record.trim().split(LOG_FIELD_SEP);
-    if (!hash || !message?.split("\n").some((line) => line.trim() === branchLine)) continue;
+    if (!hash || !message || !trailerLines(message).some((line) => line.trim() === branchLine))
+      continue;
     if (date === link.linkedAt) return hash;
   }
   return null;

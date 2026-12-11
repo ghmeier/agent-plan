@@ -18,43 +18,39 @@ import { assertNoOperationInProgress, ensureStore } from "../lib/worktree";
  */
 const MAX_COMMITTED_FILE_BYTES = 1024 * 1024;
 
-async function unstageLargeFiles(storeDir: string): Promise<void> {
-  const { stdout } = await runGit(
-    ["diff", "--cached", "--name-only", "-z", "--diff-filter=AM"],
-    storeDir,
-  );
-  const large: string[] = [];
-  for (const relPath of stdout.split("\0").filter(Boolean)) {
-    const size = (await stat(join(storeDir, relPath)).catch(() => null))?.size ?? 0;
-    if (size > MAX_COMMITTED_FILE_BYTES) large.push(relPath);
-  }
-  if (large.length === 0) return;
+/** Staged paths, NUL-delimited so paths with spaces or special characters survive. */
+async function stagedPaths(storeDir: string, diffArgs: string[] = []): Promise<string[]> {
+  const { stdout } = await runGit(["diff", "--cached", "--name-only", "-z", ...diffArgs], storeDir);
+  return stdout.split("\0").filter(Boolean);
+}
 
-  await execGit(["reset", "-q", "--", ...large], storeDir);
-  warn(`Files over 1 MB are excluded by default: ${large.join(", ")}. `);
+/** Unstages added or modified files over the size limit, and returns the rest of them. */
+async function unstageLargeFiles(storeDir: string): Promise<string[]> {
+  const kept: string[] = [];
+  const large: string[] = [];
+  for (const relPath of await stagedPaths(storeDir, ["--diff-filter=AM"])) {
+    const size = (await stat(join(storeDir, relPath)).catch(() => null))?.size ?? 0;
+    (size > MAX_COMMITTED_FILE_BYTES ? large : kept).push(relPath);
+  }
+  if (large.length > 0) {
+    await execGit(["reset", "-q", "--", ...large], storeDir);
+    warn(`Files over 1 MB are excluded by default: ${large.join(", ")}. `);
+  }
+  return kept;
 }
 
 /**
  * Stages all changes with `git add -A`, stamps updated timestamps into
  * modified markdown files that already have frontmatter, then re-stages them.
- * Returns true when there are staged changes ready to commit.
+ * Returns the staged paths, which are empty when there is nothing to commit.
  */
-async function stageAndStamp(storeDir: string): Promise<boolean> {
+async function stageAndStamp(storeDir: string): Promise<string[]> {
   await execGit(["add", "-A"], storeDir);
-  await unstageLargeFiles(storeDir);
-
-  // List added/modified markdown files in the index using NUL-delimited output
-  // so paths with spaces or special characters are handled correctly.
-  const { stdout: nameList } = await runGit(
-    ["diff", "--cached", "--name-only", "-z", "--diff-filter=AM"],
-    storeDir,
-  );
-
-  const stagedPaths = nameList.split("\0").filter((p) => p.length > 0 && p.endsWith(".md"));
+  const addedOrModified = await unstageLargeFiles(storeDir);
 
   const toRestage: string[] = [];
 
-  for (const relPath of stagedPaths) {
+  for (const relPath of addedOrModified.filter((p) => p.endsWith(".md"))) {
     const fullPath = join(storeDir, relPath);
     const raw = await readTextIfExists(fullPath);
     if (raw === null) continue;
@@ -70,16 +66,13 @@ async function stageAndStamp(storeDir: string): Promise<boolean> {
     await execGit(["add", "--", ...toRestage], storeDir);
   }
 
-  const { exitCode: diffExitCode } = await runGit(["diff", "--cached", "--quiet"], storeDir);
-  return diffExitCode !== 0;
+  return stagedPaths(storeDir);
 }
 
 const MAX_PATHS_IN_MESSAGE = 3;
 
-/** Names the staged files, so `apl log` shows what each commit touched. */
-async function defaultMessage(storeDir: string): Promise<string> {
-  const { stdout } = await runGit(["diff", "--cached", "--name-only", "-z"], storeDir);
-  const paths = stdout.split("\0").filter(Boolean);
+/** Names the staged files, so the docs branch history shows what each commit touched. */
+function defaultMessage(paths: string[]): string {
   const shown = paths.slice(0, MAX_PATHS_IN_MESSAGE).join(", ");
   const hidden = paths.length - MAX_PATHS_IN_MESSAGE;
   return hidden > 0 ? `Update ${shown} and ${hidden} more` : `Update ${shown}`;
@@ -103,10 +96,11 @@ export async function commitPlans(options: CommitOptions = {}): Promise<boolean>
   const storeDir = await ensureStore(repoRoot, config);
 
   await assertNoOperationInProgress(storeDir);
-  const hasChanges = await stageAndStamp(storeDir);
+  const staged = await stageAndStamp(storeDir);
+  const hasChanges = staged.length > 0;
 
   if (hasChanges) {
-    const message = options.message ?? (await defaultMessage(storeDir));
+    const message = options.message ?? defaultMessage(staged);
     await execGit(["commit", SKIP_CODE_HOOKS, "-m", message], storeDir);
   }
 
