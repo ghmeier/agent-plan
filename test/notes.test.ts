@@ -33,8 +33,8 @@ async function createRepoWithDocs(): Promise<Repo> {
 }
 
 async function note(repo: Repo, doc: string, text: string, stdin?: string): Promise<void> {
-  const result = await apl(repo.dir, ["note", doc, text], { stdin });
-  if (result.exitCode !== 0) throw new Error(`apl note failed: ${result.stderr}`);
+  const result = await apl(repo.dir, ["log", doc, "-m", text], { stdin });
+  if (result.exitCode !== 0) throw new Error(`apl log -m failed: ${result.stderr}`);
 }
 
 async function readNotes(repo: Repo, args: string[] = []): Promise<NoteEntry[]> {
@@ -43,7 +43,7 @@ async function readNotes(repo: Repo, args: string[] = []): Promise<NoteEntry[]> 
   return (JSON.parse(result.stdout) as { entries: NoteEntry[] }).entries;
 }
 
-describe("apl note", () => {
+describe("apl log -m", () => {
   test("a note shows in the doc's log, newest first, and leaves the doc unchanged", async () => {
     await using repo = await createRepoWithDocs();
     const before = await Bun.file(join(repo.storeDir, BILLING)).text();
@@ -70,7 +70,7 @@ describe("apl note", () => {
   test("a note on a doc that doesn't exist fails", async () => {
     await using repo = await createRepoWithDocs();
 
-    const result = await apl(repo.dir, ["note", "plan/missing.md", "text"]);
+    const result = await apl(repo.dir, ["log", "plan/missing.md", "-m", "text"]);
 
     expect(result.exitCode).not.toBe(0);
     expect(await readNotes(repo)).toEqual([]);

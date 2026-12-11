@@ -25,7 +25,7 @@ apl show plan/auth-rewrite.md
 apl search auth rewrite
 
 # Record a decision without adding it to the plan, and read it back
-apl note plan/auth-rewrite.md "Kept session cookies; tokens add a refresh flow we don't need yet"
+apl log plan/auth-rewrite.md -m "Kept session cookies; tokens add a refresh flow we don't need yet"
 apl log plan/auth-rewrite.md
 
 # Sync with remote
@@ -147,10 +147,10 @@ A plan should describe the current design. The history of how it got there (deci
 
 ```bash
 # Record a note about a doc. The doc itself is not changed.
-apl note plan/billing "Chose exponential backoff over a fixed delay: the provider rate-limits bursts."
+apl log plan/billing -m "Chose exponential backoff over a fixed delay: the provider rate-limits bursts."
 
-# Pass - to read the note from stdin, for longer notes.
-apl note plan/billing - < review-summary.md
+# Pass -m - to read the note from stdin, for longer notes.
+apl log plan/billing -m - < review-summary.md
 
 # Show a doc's notes, newest first.
 apl log plan/billing

@@ -238,7 +238,6 @@ describe.skipIf(!HAS_BASH)("bash completion", () => {
         "sync",
         "pull",
         "status",
-        "note",
         "log",
         "show",
         "ls",
@@ -301,8 +300,8 @@ describe.skipIf(!HAS_BASH)("bash completion", () => {
         "closed",
       ],
     },
-    { line: ["apl", "log", "--"], expected: ["--limit", "--since", "--json"] },
-    { line: ["apl", "note", ""], expected: ["alpha.md", "beta.md"] },
+    { line: ["apl", "log", "--"], expected: ["--message", "--limit", "--since", "--json"] },
+    { line: ["apl", "log", ""], expected: ["alpha.md", "beta.md"] },
   ])("completes $line", async ({ line, expected }) => {
     await using repo = await createRepoWithTaggedPlans();
 
