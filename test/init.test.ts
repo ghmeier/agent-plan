@@ -124,6 +124,28 @@ describe("apl init", () => {
     expect(result.stderr).toContain("git worktree remove");
   });
 
+  test("init --remote refuses a remote that doesn't exist and says how to add it", async () => {
+    await using repo = await createRepo();
+
+    const result = await apl(repo.dir, ["init", "--remote", "mine"]);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Remote 'mine' does not exist");
+    expect(result.stderr).toContain("git remote add mine <url>");
+    expect(await git(repo.dir, ["branch", "--list", "apl"])).toBe("");
+  });
+
+  test("init refuses --local together with --remote", async () => {
+    await using repo = await createRepo();
+    await using remote = await createRemote();
+    await addOrigin(repo, remote);
+
+    const result = await apl(repo.dir, ["init", "--local", "--remote", "origin"]);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("either --local or --remote");
+  });
+
   test("init outside a git repo fails with an explanation", async () => {
     await using temp = await createTempDir();
 

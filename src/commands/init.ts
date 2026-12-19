@@ -1,20 +1,40 @@
 import type { Command } from "commander";
 import { readConfig, writeConfig } from "../lib/config";
+import { AgentPlanError } from "../lib/errors";
 import { branchExists, createOrphanBranch, execGit } from "../lib/git";
 import { installAutoCommitHook, removeAutoCommitHook } from "../lib/hooks";
-import { success } from "../lib/output";
+import { info, success } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
+import { remoteExists } from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
 import { DEFAULT_CONFIG } from "../types";
 
-export async function initPlans(
-  options: { branch?: string; cwd?: string; autoCommit?: boolean } = {},
-): Promise<void> {
+export interface InitOptions {
+  branch?: string;
+  cwd?: string;
+  autoCommit?: boolean;
+  /** Remote to sync docs with instead of the configured one. */
+  remote?: string;
+  /** Keep docs in this repo and never fetch or push them. */
+  local?: boolean;
+}
+
+export async function initPlans(options: InitOptions = {}): Promise<void> {
   const repoRoot = await findRepoRoot(options.cwd);
+
+  if (options.local && options.remote !== undefined) {
+    throw new AgentPlanError("Choose either --local or --remote, not both.");
+  }
+  if (options.remote !== undefined && !(await remoteExists(repoRoot, options.remote))) {
+    throw new AgentPlanError(
+      `Remote '${options.remote}' does not exist. Add it with ` +
+        `'git remote add ${options.remote} <url>', then run 'apl init --remote ${options.remote}' again.`,
+    );
+  }
 
   const existingConfig = await readConfig(repoRoot);
   const branch = options.branch ?? existingConfig.branch ?? DEFAULT_CONFIG.branch;
-  const remote = existingConfig.remote ?? DEFAULT_CONFIG.remote;
+  const remote = options.local ? null : (options.remote ?? existingConfig.remote);
 
   const alreadyExisted = await branchExists(repoRoot, branch);
 
@@ -22,13 +42,15 @@ export async function initPlans(
     // Prefer building on an existing remote branch so that teammates who init
     // independently end up with shared history rather than unrelated orphans.
     let builtFromRemote = false;
-    try {
-      await execGit(["remote", "get-url", remote], repoRoot);
-      await execGit(["fetch", remote, branch], repoRoot);
-      await execGit(["branch", branch, `${remote}/${branch}`], repoRoot);
-      builtFromRemote = true;
-    } catch {
-      // No remote, or the branch doesn't exist there yet — create a fresh orphan.
+    if (remote !== null) {
+      try {
+        await execGit(["remote", "get-url", remote], repoRoot);
+        await execGit(["fetch", remote, branch], repoRoot);
+        await execGit(["branch", branch, `${remote}/${branch}`], repoRoot);
+        builtFromRemote = true;
+      } catch {
+        // No remote, or the branch doesn't exist there yet — create a fresh orphan.
+      }
     }
 
     if (!builtFromRemote) {
@@ -51,6 +73,11 @@ export async function initPlans(
   } else {
     success(`Initialized doc storage on branch '${branch}'`);
   }
+  if (remote === null) {
+    info("Docs stay in this repo: sync and pull never fetch or push them");
+  } else if (options.remote !== undefined) {
+    info(`Docs sync with remote '${remote}'`);
+  }
 }
 
 export function registerInit(program: Command): void {
@@ -58,6 +85,8 @@ export function registerInit(program: Command): void {
     .command("init")
     .description("Initialize doc storage in the current repository")
     .option("--branch <name>", "Branch name for doc storage (default: apl)")
+    .option("--remote <name>", "Sync docs with this git remote instead of origin")
+    .option("--local", "Keep docs in this repo and never fetch or push them")
     .option("--auto-commit", "Install a post-commit hook that auto-commits doc changes")
     .option("--no-auto-commit", "Remove the auto-commit hook if one is installed")
     .action(async (opts) => {

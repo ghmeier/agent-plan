@@ -3,7 +3,7 @@ import { readConfig } from "../lib/config";
 import { runGit } from "../lib/git";
 import { colors } from "../lib/output";
 import { findRepoRoot, getStoreLink } from "../lib/paths";
-import { aheadBehind, hasRemote, upstreamRef } from "../lib/remote";
+import { aheadBehind, syncRemote, upstreamRef } from "../lib/remote";
 import { ensureStore, operationInProgress } from "../lib/worktree";
 
 interface PendingFile {
@@ -41,8 +41,9 @@ export async function showStatus(options: { json?: boolean }): Promise<void> {
   const config = await readConfig(repoRoot);
   const storeDir = await ensureStore(repoRoot, config);
 
-  const upstream = upstreamRef(config);
-  const counts = (await hasRemote(repoRoot, config)) ? await aheadBehind(storeDir, upstream) : null;
+  const remote = await syncRemote(repoRoot, config);
+  const upstream = remote === null ? null : upstreamRef(remote, config);
+  const counts = upstream === null ? null : await aheadBehind(storeDir, upstream);
   const pending = await pendingFiles(storeDir);
   const operation = (await operationInProgress(storeDir))?.name ?? null;
 
@@ -51,6 +52,7 @@ export async function showStatus(options: { json?: boolean }): Promise<void> {
       JSON.stringify({
         store: getStoreLink(repoRoot),
         branch: config.branch,
+        remote: config.remote,
         upstream: counts ? { ref: upstream, ...counts } : null,
         pending,
         operation,
@@ -62,7 +64,9 @@ export async function showStatus(options: { json?: boolean }): Promise<void> {
   console.log(`${colors.bold("Store:")}   ${getStoreLink(repoRoot)}`);
   const tracking = counts
     ? `${counts.ahead} ahead, ${counts.behind} behind ${upstream} as of the last fetch`
-    : "not synced with a remote";
+    : config.remote === null
+      ? "local to this repo, never synced"
+      : "not synced with a remote";
   console.log(`${colors.bold("Branch:")}  ${config.branch} (${tracking})`);
   if (operation) {
     console.log(

@@ -11,7 +11,7 @@ export async function readConfig(repoRoot: string): Promise<PlanConfig> {
   if (text === null) return DEFAULT_CONFIG;
 
   try {
-    return JSON.parse(text) as PlanConfig;
+    return { ...DEFAULT_CONFIG, ...(JSON.parse(text) as Partial<PlanConfig>) };
   } catch (cause) {
     throw new Error(`Malformed config at ${filePath}: could not parse JSON`, { cause });
   }

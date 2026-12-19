@@ -2,12 +2,21 @@ import type { PlanConfig } from "../types";
 import { AgentPlanError } from "./errors";
 import { runGit } from "./git";
 
-export function upstreamRef(config: PlanConfig): string {
-  return `${config.remote}/${config.branch}`;
+export function upstreamRef(remote: string, config: PlanConfig): string {
+  return `${remote}/${config.branch}`;
 }
 
-export async function hasRemote(repoRoot: string, config: PlanConfig): Promise<boolean> {
-  return (await runGit(["remote", "get-url", config.remote], repoRoot)).exitCode === 0;
+export async function remoteExists(repoRoot: string, remote: string): Promise<boolean> {
+  return (await runGit(["remote", "get-url", remote], repoRoot)).exitCode === 0;
+}
+
+/**
+ * The remote docs sync with, or null when there is none: the checkout is
+ * set to keep docs local, or the configured remote doesn't exist.
+ */
+export async function syncRemote(repoRoot: string, config: PlanConfig): Promise<string | null> {
+  if (config.remote === null) return null;
+  return (await remoteExists(repoRoot, config.remote)) ? config.remote : null;
 }
 
 /**
@@ -15,8 +24,12 @@ export async function hasRemote(repoRoot: string, config: PlanConfig): Promise<b
  * Runs from the checkout rather than the store so that relative remote URLs
  * (like ../remote.git) resolve against the checkout, as they do for git itself.
  */
-export async function fetchDocsBranch(repoRoot: string, config: PlanConfig): Promise<boolean> {
-  const fetch = await runGit(["fetch", config.remote, config.branch], repoRoot);
+export async function fetchDocsBranch(
+  repoRoot: string,
+  remote: string,
+  config: PlanConfig,
+): Promise<boolean> {
+  const fetch = await runGit(["fetch", remote, config.branch], repoRoot);
   if (fetch.exitCode === 0) return true;
   if (fetch.stderr.includes("couldn't find remote ref")) return false;
   throw new AgentPlanError(`fetch failed: ${fetch.stderr.trim()}`);

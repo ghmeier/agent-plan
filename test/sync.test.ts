@@ -514,3 +514,65 @@ describe("overlapping syncs", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 });
+
+describe("local docs and personal remotes", () => {
+  test(
+    "a repo initialized with --local never fetches or pushes docs, even with an origin",
+    async () => {
+      await using repo = await createRepo();
+      await using remote = await createRemote();
+      await addOrigin(repo, remote);
+      await apl(repo.dir, ["init", "--local"]);
+      await addPlan(repo, "plan.md", "# Plan\n");
+
+      const sync = await apl(repo.dir, ["sync"]);
+      const pull = await apl(repo.dir, ["pull"]);
+      const status = JSON.parse((await apl(repo.dir, ["status", "--json"])).stdout);
+
+      expect(sync.exitCode).toBe(0);
+      expect(sync.stdout).toContain("Docs are local to this repo, skipping sync");
+      expect(pull.stdout).toContain("Docs are local to this repo, skipping pull");
+      expect(status.remote).toBeNull();
+      expect(status.upstream).toBeNull();
+      expect(await planLogMessages(repo)).toContain("Add plan.md");
+      expect(await git(remote.dir, ["branch", "--list"])).toBe("");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test("init without flags keeps a repo local", async () => {
+    await using repo = await createRepo();
+    await apl(repo.dir, ["init", "--local"]);
+
+    await apl(repo.dir, ["init"]);
+
+    expect((await apl(repo.dir, ["sync"])).stdout).toContain("Docs are local to this repo");
+  });
+
+  test(
+    "docs sync with the remote given to init --remote, and another clone picks them up from it",
+    async () => {
+      await using team = await createRemote();
+      await using personal = await createRemote();
+      await using repo = await createRepo();
+      await addOrigin(repo, team);
+      await git(repo.dir, ["remote", "add", "mine", personal.dir]);
+      await apl(repo.dir, ["init", "--remote", "mine"]);
+      await addPlan(repo, "plan.md", "# Plan\n");
+
+      const result = await apl(repo.dir, ["sync"]);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain("Synced docs with mine");
+      expect(await git(personal.dir, ["show", "apl:plan.md"])).toBe("# Plan");
+      expect(await git(team.dir, ["branch", "--list"])).toBe("");
+
+      await using laptop = await createRepo();
+      await addOrigin(laptop, team);
+      await git(laptop.dir, ["remote", "add", "mine", personal.dir]);
+      await apl(laptop.dir, ["init", "--remote", "mine"]);
+      expect((await apl(laptop.dir, ["show", "plan.md", "--raw"])).stdout).toBe("# Plan\n");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});

@@ -46,17 +46,22 @@ export async function currentBranch(repoRoot: string): Promise<string | null> {
 
 /**
  * The branch work is merged into, which never links to a doc. Taken from the
- * remote's HEAD, which a clone sets, then from `init.defaultBranch`, then
- * from whichever of `main` and `master` exists.
+ * HEAD of `origin` or the docs remote, which a clone or fetch sets, then from
+ * `init.defaultBranch`, then from whichever of `main` and `master` exists.
+ * A remote whose HEAD is the docs branch is skipped: a personal remote that
+ * holds only docs has the docs branch as its default.
  */
 export async function defaultBranch(repoRoot: string, config: PlanConfig): Promise<string> {
-  const remoteHead = await runGit(
-    ["symbolic-ref", "--quiet", "--short", `refs/remotes/${config.remote}/HEAD`],
-    repoRoot,
-  );
-  const prefix = `${config.remote}/`;
-  if (remoteHead.exitCode === 0 && remoteHead.stdout.startsWith(prefix)) {
-    return remoteHead.stdout.trim().slice(prefix.length);
+  for (const remote of new Set(["origin", config.remote ?? "origin"])) {
+    const remoteHead = await runGit(
+      ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`],
+      repoRoot,
+    );
+    const head = remoteHead.stdout.trim();
+    const prefix = `${remote}/`;
+    if (remoteHead.exitCode !== 0 || !head.startsWith(prefix)) continue;
+    const branch = head.slice(prefix.length);
+    if (branch !== config.branch) return branch;
   }
 
   const configured = await runGit(["config", "--get", "init.defaultBranch"], repoRoot);

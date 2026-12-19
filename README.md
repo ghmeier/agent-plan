@@ -85,6 +85,21 @@ Document types are configurable by creating `config.json` at the root of the doc
 
 In addition to separating documents by folders, document types can also pull from different default templates used by `apl new`. Document type templates are located in `.apl/.templates/<type>.md`. Templates have the following placeholder variables automatically inserted: `{{title}}`, `{{status}}`, `{{type}}`, `{{name}}`, `{{date}}`, and `{{branch}}`.
 
+### Where Docs Sync
+
+By default `apl sync` pushes the docs branch to `origin`, where teammates see it. If you can't or don't want to push a branch to your team's remote, pick another place when you run `apl init` (or run it again later to switch). The choice is stored per clone and never committed, so it doesn't affect your teammates.
+
+```bash
+# Keep docs in this clone only. sync and pull commit locally and never fetch or push.
+apl init --local
+
+# Sync docs with a remote you own, such as a private repo, instead of origin.
+git remote add mine git@github.com:you/my-docs.git
+apl init --remote mine
+```
+
+Local docs exist only on this machine, so deleting the clone deletes them. A personal remote keeps a backup and lets your other machines pick the docs up with the same `apl init --remote mine`. Docs often describe unreleased code, so check your company's policy before pushing them to a personal account.
+
 ## Frontmatter Metadata
 
 Docs can include optional YAML frontmatter for richer display and filtering:

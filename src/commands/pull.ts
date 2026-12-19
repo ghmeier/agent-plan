@@ -4,9 +4,10 @@ import { execGit } from "../lib/git";
 import { withStoreLock } from "../lib/lock";
 import { info, success } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
-import { fetchDocsBranch, hasRemote, rebaseOntoRemote, upstreamRef } from "../lib/remote";
+import { fetchDocsBranch, rebaseOntoRemote, syncRemote, upstreamRef } from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
 import { commitPlans } from "./commit";
+import { noRemoteMessage } from "./sync";
 
 /**
  * Brings in teammates' doc changes without publishing anything. Pending
@@ -20,23 +21,24 @@ export async function pullDocs(options: { quiet?: boolean } = {}): Promise<void>
     // Sets up the store first, which in a fresh clone fetches the docs branch.
     const storeDir = await ensureStore(repoRoot, config);
 
-    if (!(await hasRemote(repoRoot, config))) {
-      if (!options.quiet) info("No remote configured, skipping pull");
+    const remote = await syncRemote(repoRoot, config);
+    if (remote === null) {
+      if (!options.quiet) info(noRemoteMessage(config, "pull"));
       return;
     }
     await commitPlans({ quiet: true });
 
     const before = await execGit(["rev-parse", "HEAD"], storeDir);
-    if (await fetchDocsBranch(repoRoot, config)) {
-      await rebaseOntoRemote(storeDir, upstreamRef(config));
+    if (await fetchDocsBranch(repoRoot, remote, config)) {
+      await rebaseOntoRemote(storeDir, upstreamRef(remote, config));
     }
     const after = await execGit(["rev-parse", "HEAD"], storeDir);
 
     if (options.quiet) return;
     if (before === after) {
-      info(`Already up to date with ${config.remote}`);
+      info(`Already up to date with ${remote}`);
     } else {
-      success(`Pulled doc changes from ${config.remote}`);
+      success(`Pulled doc changes from ${remote}`);
     }
   });
 }

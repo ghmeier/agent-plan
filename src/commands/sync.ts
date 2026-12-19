@@ -8,11 +8,12 @@ import { findRepoRoot } from "../lib/paths";
 import {
   aheadBehind,
   fetchDocsBranch,
-  hasRemote,
   rebaseOntoRemote,
+  syncRemote,
   upstreamRef,
 } from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
+import type { PlanConfig } from "../types";
 import { commitPlans } from "./commit";
 
 export interface SyncOptions {
@@ -34,11 +35,12 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
     // Sets up the store first, which in a fresh clone fetches the docs branch.
     const storeDir = await ensureStore(repoRoot, config);
 
-    if (!(await hasRemote(repoRoot, config))) {
-      if (!options.ifChanged) info("No remote configured, skipping sync");
+    const remote = await syncRemote(repoRoot, config);
+    if (remote === null) {
+      if (!options.ifChanged) info(noRemoteMessage(config, "sync"));
       return;
     }
-    const upstream = upstreamRef(config);
+    const upstream = upstreamRef(remote, config);
 
     // Commit any pending edits in .apl/ before syncing, so they travel with this push.
     const committed = await commitPlans({ cwd, quiet: true });
@@ -47,25 +49,27 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
       return;
     }
 
-    if (await fetchDocsBranch(repoRoot, config)) {
+    if (await fetchDocsBranch(repoRoot, remote, config)) {
       await rebaseOntoRemote(storeDir, upstream);
     }
 
     const push = await runGit(
-      [
-        "push",
-        SKIP_CODE_HOOKS,
-        config.remote,
-        `refs/heads/${config.branch}:refs/heads/${config.branch}`,
-      ],
+      ["push", SKIP_CODE_HOOKS, remote, `refs/heads/${config.branch}:refs/heads/${config.branch}`],
       repoRoot,
     );
     if (push.exitCode !== 0) {
       throw new AgentPlanError(`push failed: ${push.stderr.trim()}`);
     }
 
-    success(`Synced docs with ${config.remote}`);
+    success(`Synced docs with ${remote}`);
   });
+}
+
+/** Why `sync` or `pull` has nothing to talk to. */
+export function noRemoteMessage(config: PlanConfig, command: "sync" | "pull"): string {
+  return config.remote === null
+    ? `Docs are local to this repo, skipping ${command}`
+    : `No remote configured, skipping ${command}`;
 }
 
 export function registerSync(program: Command): void {
