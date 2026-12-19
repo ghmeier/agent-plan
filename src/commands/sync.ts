@@ -8,12 +8,13 @@ import { findRepoRoot } from "../lib/paths";
 import {
   aheadBehind,
   fetchDocsBranch,
+  missingRemoteMessage,
+  type RemoteState,
   rebaseOntoRemote,
-  syncRemote,
+  remoteState,
   upstreamRef,
 } from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
-import type { PlanConfig } from "../types";
 import { commitPlans } from "./commit";
 
 export interface SyncOptions {
@@ -35,15 +36,22 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
     // Sets up the store first, which in a fresh clone fetches the docs branch.
     const storeDir = await ensureStore(repoRoot, config);
 
-    const remote = await syncRemote(repoRoot, config);
-    if (remote === null) {
-      if (!options.ifChanged) info(noRemoteMessage(config, "sync"));
+    // Commit pending edits in .apl/ first: they travel with this push, and a
+    // clone without a remote still keeps them in its history.
+    const committed = await commitPlans({ cwd, quiet: true });
+
+    const state = await remoteState(repoRoot, config);
+    if (state.kind === "missing") {
+      // Hooks run this after every turn; only fail when something new is stuck.
+      if (options.ifChanged && !committed) return;
+      throw new AgentPlanError(missingRemoteMessage(state.name));
+    }
+    if (state.kind !== "ready") {
+      if (!options.ifChanged) info(skipMessage(state, "sync"));
       return;
     }
+    const remote = state.name;
     const upstream = upstreamRef(remote, config);
-
-    // Commit any pending edits in .apl/ before syncing, so they travel with this push.
-    const committed = await commitPlans({ cwd, quiet: true });
 
     if (options.ifChanged && !committed && (await aheadBehind(storeDir, upstream))?.ahead === 0) {
       return;
@@ -58,7 +66,11 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
       repoRoot,
     );
     if (push.exitCode !== 0) {
-      throw new AgentPlanError(`push failed: ${push.stderr.trim()}`);
+      throw new AgentPlanError(
+        `push failed: ${push.stderr.trim()}\n` +
+          `If you can't push to '${remote}', keep docs in this repo with 'apl init --local', ` +
+          "or sync with a remote you own with 'apl init --remote <name>'.",
+      );
     }
 
     success(`Synced docs with ${remote}`);
@@ -66,8 +78,11 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
 }
 
 /** Why `sync` or `pull` has nothing to talk to. */
-export function noRemoteMessage(config: PlanConfig, command: "sync" | "pull"): string {
-  return config.remote === null
+export function skipMessage(
+  state: Extract<RemoteState, { kind: "local" | "none" }>,
+  command: "sync" | "pull",
+): string {
+  return state.kind === "local"
     ? `Docs are local to this repo, skipping ${command}`
     : `No remote configured, skipping ${command}`;
 }

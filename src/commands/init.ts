@@ -3,9 +3,9 @@ import { readConfig, writeConfig } from "../lib/config";
 import { AgentPlanError } from "../lib/errors";
 import { branchExists, createOrphanBranch, execGit } from "../lib/git";
 import { installAutoCommitHook, removeAutoCommitHook } from "../lib/hooks";
-import { info, success } from "../lib/output";
+import { info, success, warn } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
-import { remoteExists } from "../lib/remote";
+import { missingRemoteMessage, remoteExists, remoteState } from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
 import { DEFAULT_CONFIG } from "../types";
 
@@ -73,8 +73,11 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
   } else {
     success(`Initialized doc storage on branch '${branch}'`);
   }
-  if (remote === null) {
-    info("Docs stay in this repo: sync and pull never fetch or push them");
+  const state = await remoteState(repoRoot, { branch, remote });
+  if (state.kind === "local") {
+    info("Docs stay in this repo: sync commits them but never fetches or pushes");
+  } else if (state.kind === "missing") {
+    warn(missingRemoteMessage(state.name));
   } else if (options.remote !== undefined) {
     info(`Docs sync with remote '${remote}'`);
   }

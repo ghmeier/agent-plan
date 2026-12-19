@@ -1,13 +1,20 @@
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
+import { AgentPlanError } from "../lib/errors";
 import { execGit } from "../lib/git";
 import { withStoreLock } from "../lib/lock";
 import { info, success } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
-import { fetchDocsBranch, rebaseOntoRemote, syncRemote, upstreamRef } from "../lib/remote";
+import {
+  fetchDocsBranch,
+  missingRemoteMessage,
+  rebaseOntoRemote,
+  remoteState,
+  upstreamRef,
+} from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
 import { commitPlans } from "./commit";
-import { noRemoteMessage } from "./sync";
+import { skipMessage } from "./sync";
 
 /**
  * Brings in teammates' doc changes without publishing anything. Pending
@@ -21,11 +28,13 @@ export async function pullDocs(options: { quiet?: boolean } = {}): Promise<void>
     // Sets up the store first, which in a fresh clone fetches the docs branch.
     const storeDir = await ensureStore(repoRoot, config);
 
-    const remote = await syncRemote(repoRoot, config);
-    if (remote === null) {
-      if (!options.quiet) info(noRemoteMessage(config, "pull"));
+    const state = await remoteState(repoRoot, config);
+    if (state.kind === "missing") throw new AgentPlanError(missingRemoteMessage(state.name));
+    if (state.kind !== "ready") {
+      if (!options.quiet) info(skipMessage(state, "pull"));
       return;
     }
+    const remote = state.name;
     await commitPlans({ quiet: true });
 
     const before = await execGit(["rev-parse", "HEAD"], storeDir);

@@ -1,4 +1,4 @@
-import type { PlanConfig } from "../types";
+import { DEFAULT_CONFIG, type PlanConfig } from "../types";
 import { AgentPlanError } from "./errors";
 import { runGit } from "./git";
 
@@ -11,12 +11,29 @@ export async function remoteExists(repoRoot: string, remote: string): Promise<bo
 }
 
 /**
- * The remote docs sync with, or null when there is none: the checkout is
- * set to keep docs local, or the configured remote doesn't exist.
+ * Where docs sync. `local`: the clone keeps docs to itself. `none`: the
+ * default remote doesn't exist yet, as in a repo that was never pushed.
+ * `missing`: a remote someone chose with `apl init --remote` is gone, which
+ * is a mistake to report rather than skip, since they expect a backup.
  */
-export async function syncRemote(repoRoot: string, config: PlanConfig): Promise<string | null> {
-  if (config.remote === null) return null;
-  return (await remoteExists(repoRoot, config.remote)) ? config.remote : null;
+export type RemoteState =
+  | { kind: "local" }
+  | { kind: "none" }
+  | { kind: "missing"; name: string }
+  | { kind: "ready"; name: string };
+
+export async function remoteState(repoRoot: string, config: PlanConfig): Promise<RemoteState> {
+  if (config.remote === null) return { kind: "local" };
+  if (await remoteExists(repoRoot, config.remote)) return { kind: "ready", name: config.remote };
+  if (config.remote === DEFAULT_CONFIG.remote) return { kind: "none" };
+  return { kind: "missing", name: config.remote };
+}
+
+export function missingRemoteMessage(name: string): string {
+  return (
+    `Remote '${name}' does not exist, so docs can't sync with it. Add it back with ` +
+    `'git remote add ${name} <url>', or choose again with 'apl init --remote <name>' or 'apl init --local'.`
+  );
 }
 
 /**
