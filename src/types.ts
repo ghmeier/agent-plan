@@ -1,6 +1,7 @@
 export interface PlanConfig {
   branch: string; // git branch name, default "apl"
-  remote: string; // git remote name, default "origin"
+  /** Git remote the docs branch syncs with, default "origin". Null keeps docs local. */
+  remote: string | null;
 }
 
 export const DEFAULT_CONFIG: PlanConfig = {

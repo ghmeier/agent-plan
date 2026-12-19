@@ -8,8 +8,10 @@ import { findRepoRoot } from "../lib/paths";
 import {
   aheadBehind,
   fetchDocsBranch,
-  hasRemote,
+  missingRemoteMessage,
+  type RemoteState,
   rebaseOntoRemote,
+  remoteState,
   upstreamRef,
 } from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
@@ -34,38 +36,55 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
     // Sets up the store first, which in a fresh clone fetches the docs branch.
     const storeDir = await ensureStore(repoRoot, config);
 
-    if (!(await hasRemote(repoRoot, config))) {
-      if (!options.ifChanged) info("No remote configured, skipping sync");
+    // Commit pending edits in .apl/ first: they travel with this push, and a
+    // clone without a remote still keeps them in its history.
+    const committed = await commitPlans({ cwd, quiet: true });
+
+    const state = await remoteState(repoRoot, config);
+    if (state.kind === "missing") {
+      // Hooks run this after every turn; only fail when something new is stuck.
+      if (options.ifChanged && !committed) return;
+      throw new AgentPlanError(missingRemoteMessage(state.name));
+    }
+    if (state.kind !== "ready") {
+      if (!options.ifChanged) info(skipMessage(state, "sync"));
       return;
     }
-    const upstream = upstreamRef(config);
-
-    // Commit any pending edits in .apl/ before syncing, so they travel with this push.
-    const committed = await commitPlans({ cwd, quiet: true });
+    const remote = state.name;
+    const upstream = upstreamRef(remote, config);
 
     if (options.ifChanged && !committed && (await aheadBehind(storeDir, upstream))?.ahead === 0) {
       return;
     }
 
-    if (await fetchDocsBranch(repoRoot, config)) {
+    if (await fetchDocsBranch(repoRoot, remote, config)) {
       await rebaseOntoRemote(storeDir, upstream);
     }
 
     const push = await runGit(
-      [
-        "push",
-        SKIP_CODE_HOOKS,
-        config.remote,
-        `refs/heads/${config.branch}:refs/heads/${config.branch}`,
-      ],
+      ["push", SKIP_CODE_HOOKS, remote, `refs/heads/${config.branch}:refs/heads/${config.branch}`],
       repoRoot,
     );
     if (push.exitCode !== 0) {
-      throw new AgentPlanError(`push failed: ${push.stderr.trim()}`);
+      throw new AgentPlanError(
+        `push failed: ${push.stderr.trim()}\n` +
+          `If you can't push to '${remote}', keep docs in this repo with 'apl init --local', ` +
+          "or sync with a remote you own with 'apl init --remote <name>'.",
+      );
     }
 
-    success(`Synced docs with ${config.remote}`);
+    success(`Synced docs with ${remote}`);
   });
+}
+
+/** Why `sync` or `pull` has nothing to talk to. */
+export function skipMessage(
+  state: Extract<RemoteState, { kind: "local" | "none" }>,
+  command: "sync" | "pull",
+): string {
+  return state.kind === "local"
+    ? `Docs are local to this repo, skipping ${command}`
+    : `No remote configured, skipping ${command}`;
 }
 
 export function registerSync(program: Command): void {

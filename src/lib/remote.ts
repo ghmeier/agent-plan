@@ -1,13 +1,39 @@
-import type { PlanConfig } from "../types";
+import { DEFAULT_CONFIG, type PlanConfig } from "../types";
 import { AgentPlanError } from "./errors";
 import { runGit } from "./git";
 
-export function upstreamRef(config: PlanConfig): string {
-  return `${config.remote}/${config.branch}`;
+export function upstreamRef(remote: string, config: PlanConfig): string {
+  return `${remote}/${config.branch}`;
 }
 
-export async function hasRemote(repoRoot: string, config: PlanConfig): Promise<boolean> {
-  return (await runGit(["remote", "get-url", config.remote], repoRoot)).exitCode === 0;
+export async function remoteExists(repoRoot: string, remote: string): Promise<boolean> {
+  return (await runGit(["remote", "get-url", remote], repoRoot)).exitCode === 0;
+}
+
+/**
+ * Where docs sync. `local`: the clone keeps docs to itself. `none`: the
+ * default remote doesn't exist yet, as in a repo that was never pushed.
+ * `missing`: a remote someone chose with `apl init --remote` is gone, which
+ * is a mistake to report rather than skip, since they expect a backup.
+ */
+export type RemoteState =
+  | { kind: "local" }
+  | { kind: "none" }
+  | { kind: "missing"; name: string }
+  | { kind: "ready"; name: string };
+
+export async function remoteState(repoRoot: string, config: PlanConfig): Promise<RemoteState> {
+  if (config.remote === null) return { kind: "local" };
+  if (await remoteExists(repoRoot, config.remote)) return { kind: "ready", name: config.remote };
+  if (config.remote === DEFAULT_CONFIG.remote) return { kind: "none" };
+  return { kind: "missing", name: config.remote };
+}
+
+export function missingRemoteMessage(name: string): string {
+  return (
+    `Remote '${name}' does not exist, so docs can't sync with it. Add it back with ` +
+    `'git remote add ${name} <url>', or choose again with 'apl init --remote <name>' or 'apl init --local'.`
+  );
 }
 
 /**
@@ -15,8 +41,12 @@ export async function hasRemote(repoRoot: string, config: PlanConfig): Promise<b
  * Runs from the checkout rather than the store so that relative remote URLs
  * (like ../remote.git) resolve against the checkout, as they do for git itself.
  */
-export async function fetchDocsBranch(repoRoot: string, config: PlanConfig): Promise<boolean> {
-  const fetch = await runGit(["fetch", config.remote, config.branch], repoRoot);
+export async function fetchDocsBranch(
+  repoRoot: string,
+  remote: string,
+  config: PlanConfig,
+): Promise<boolean> {
+  const fetch = await runGit(["fetch", remote, config.branch], repoRoot);
   if (fetch.exitCode === 0) return true;
   if (fetch.stderr.includes("couldn't find remote ref")) return false;
   throw new AgentPlanError(`fetch failed: ${fetch.stderr.trim()}`);

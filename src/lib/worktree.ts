@@ -76,6 +76,7 @@ async function addStoreWorktree(
   isInit: boolean,
 ): Promise<void> {
   if (!isInit && !(await branchExists(repoRoot, config.branch))) {
+    if (config.remote === null) throw new NotInitializedError();
     try {
       await execGit(["fetch", config.remote, config.branch], repoRoot);
       await execGit(["branch", config.branch, `${config.remote}/${config.branch}`], repoRoot);

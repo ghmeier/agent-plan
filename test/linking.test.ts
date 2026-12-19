@@ -102,6 +102,24 @@ describe("apl link", () => {
   );
 
   test(
+    "a personal docs remote whose default is the docs branch doesn't change the default branch",
+    async () => {
+      await using repo = await createRepoWithPlan();
+      await using personal = await createRemote();
+      await git(repo.dir, ["remote", "add", "mine", personal.dir]);
+      await apl(repo.dir, ["init", "--remote", "mine"]);
+      await apl(repo.dir, ["sync"]);
+      await git(repo.dir, ["remote", "set-head", "mine", "apl"]);
+
+      const result = await apl(repo.dir, ["link", PLAN]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("'main' is the default branch");
+    },
+    LINK_TEST_TIMEOUT_MS,
+  );
+
+  test(
     "link refuses the default branch",
     async () => {
       await using repo = await createRepoWithPlan();

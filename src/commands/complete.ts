@@ -15,6 +15,7 @@ import { readText } from "../lib/fs";
 import { branchExists, runGit } from "../lib/git";
 import { findRepoRoot, getStoreDir } from "../lib/paths";
 import { isDocPath, listMarkdownFiles } from "../lib/plan-files";
+import type { PlanConfig } from "../types";
 
 async function safeRepoRoot(cwd?: string): Promise<string | null> {
   try {
@@ -24,7 +25,7 @@ async function safeRepoRoot(cwd?: string): Promise<string | null> {
   }
 }
 
-async function safeConfig(repoRoot: string): Promise<{ branch: string; remote: string } | null> {
+async function safeConfig(repoRoot: string): Promise<PlanConfig | null> {
   try {
     return await readConfig(repoRoot);
   } catch {
