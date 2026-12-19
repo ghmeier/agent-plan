@@ -20,7 +20,10 @@ The remote is already a per-clone setting: config lives at `<git-common-dir>/age
 - `PlanConfig.remote` becomes `string | null`. `null` means local: docs are committed but never fetched or pushed. Older config files without the key fall back to `origin`, because `readConfig` now merges with `DEFAULT_CONFIG`.
 - `apl init --local` stores `null`. `init` then skips fetching from origin to seed the branch.
 - `apl init --remote <name>` syncs with a remote you own, such as a private repo. It refuses a remote that doesn't exist and prints the `git remote add` command, so a typo can't quietly leave a clone local. `--local` together with `--remote` is an error. Running `apl init` again without either flag keeps the current choice.
-- `src/lib/remote.ts` gains `syncRemote(repoRoot, config)`, which returns the remote to talk to or `null`. `sync`, `pull` and `status` use it. In local mode `sync` and `pull` print "Docs are local to this repo, skipping …", which tells it apart from a clone that simply has no remote yet. `status` says "local to this repo, never synced", and `status --json` gains `remote` (`null` when local), alongside the existing fields.
+- `src/lib/remote.ts` gains `remoteState(repoRoot, config)`: `local`, `none` (the default `origin` doesn't exist yet), `missing` (a remote chosen with `--remote` is gone) or `ready`. `sync`, `pull`, `status` and `init` use it.
+- `sync` commits pending edits before it looks at the remote, so a local clone and the Stop hook still record history. A `missing` remote is an error with how to fix it, not a skip: the user thinks they have a backup. Under `--if-changed` (the Stop hook) it only fails when something new was committed, so it doesn't wake the agent every turn. A plain warning wouldn't work there, because `asyncRewake` drops a hook's output unless it exits 2.
+- A failed push suggests `apl init --local` or `--remote`, since that's how the target user first runs into the problem.
+- In local mode `sync` and `pull` print "Docs are local to this repo, skipping …", which tells it apart from a clone that simply has no remote yet. `status` says "local to this repo, never synced", and `status --json` gains `remote` (`null` when local), alongside the existing fields.
 - `ensureStore` in a secondary checkout with no docs branch fails with "not initialized" in local mode instead of trying to fetch.
 
 ### Default branch
@@ -29,7 +32,7 @@ The remote is already a per-clone setting: config lives at `<git-common-dir>/age
 
 ### Switching modes
 
-Starting local and later running `apl init --remote mine`, where `mine` already has docs from another machine, works without special handling. The two docs branches share no commit, but `sync` rebases, which replays the local commits onto the remote branch without needing a common ancestor. Docs and notes from both sides survive. Only a doc that both sides changed conflicts, which gives the usual conflict message with steps to fix it. The cost is cosmetic: the history has two "Initialize docs" commits. Verified by hand on 2026-12-19; a test for it is still to add.
+Starting local and later running `apl init --remote mine`, where `mine` already has docs from another machine, works without special handling. The two docs branches share no commit, but `sync` rebases, which replays the local commits onto the remote branch without needing a common ancestor. Docs and notes from both sides survive. Only a doc that both sides changed conflicts, which gives the usual conflict message with steps to fix it. The cost is cosmetic: the history has two "Initialize docs" commits. Covered by a test in `test/sync.test.ts`.
 
 ## Alternatives
 
@@ -46,6 +49,6 @@ Starting local and later running `apl init --remote mine`, where `mine` already 
 ## Status
 
 - [x] `init --local` / `--remote`, `syncRemote`, status output, `defaultBranch` fix, README and skill (branch `claude/wizardly-cerf-tiwi3i`, commit 933c00a)
-- [ ] Review findings
-- [ ] Test: switching from local to a personal remote that already has docs keeps both sides
+- [x] Review fixes: commit before skipping sync, error on a vanished chosen remote, push-failure hint, README note on new clones (commit c8d42dd)
+- [x] Test: switching from local to a personal remote that already has docs keeps both sides
 - [ ] PR
