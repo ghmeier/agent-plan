@@ -1,6 +1,6 @@
 ---
 title: "Local docs and personal remotes"
-status: active
+status: completed
 tags: [cli, git, sync]
 created: 2026-12-19
 updated: 2026-12-19
@@ -48,7 +48,7 @@ Starting local and later running `apl init --remote mine`, where `mine` already 
 
 ## Status
 
-- [x] `init --local` / `--remote`, `syncRemote`, status output, `defaultBranch` fix, README and skill (branch `claude/wizardly-cerf-tiwi3i`, commit 933c00a)
+- [x] `init --local` / `--remote`, `remoteState`, status output, `defaultBranch` fix, README and skill (branch `claude/wizardly-cerf-tiwi3i`, commit 933c00a)
 - [x] Review fixes: commit before skipping sync, error on a vanished chosen remote, push-failure hint, README note on new clones (commit c8d42dd)
 - [x] Test: switching from local to a personal remote that already has docs keeps both sides
-- [ ] PR
+- [x] PR #15, squash-merged to main as 39e6d27
