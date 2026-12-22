@@ -2,11 +2,6 @@ name: Binaries
 
 on:
   workflow_call:
-  pull_request:
-    paths:
-      - .github/workflows/binaries.yml
-      - package.json
-      - bun.lock
 
 permissions:
   contents: read
