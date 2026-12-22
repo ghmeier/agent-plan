@@ -14,7 +14,9 @@ import { basename, join } from "node:path";
 const CLI_COMMAND =
   process.env.APL_TEST_DIST === "1"
     ? [join(import.meta.dir, "..", "dist", "apl.js")]
-    : ["bun", join(import.meta.dir, "..", "src", "index.ts")];
+    : process.env.APL_TEST_BINARY === "1"
+      ? [join(import.meta.dir, "..", "dist", "apl")]
+      : ["bun", join(import.meta.dir, "..", "src", "index.ts")];
 
 export interface CommandResult {
   stdout: string;

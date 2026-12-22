@@ -11,6 +11,7 @@ bun run typecheck        # tsc --noEmit
 bun run lint             # biome check; lint:fix to autoformat
 bun src/index.ts <cmd>   # run the CLI from source
 bun run test:dist        # build dist/apl.js and run the tests against it under Node
+bun run test:binary      # build the standalone dist/apl and run the tests against it
 ```
 
 Run all three (test, typecheck, lint) before calling work done. Run the full suite with `bun run test`, not bare `bun test`: Bun runs 20 tests at once regardless of cores, and on a machine with fewer cores each test slows until it passes the 5s timeout.

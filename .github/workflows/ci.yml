@@ -27,6 +27,16 @@ jobs:
       - run: bun run lint
       - run: bun run test
 
+  binary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run test:binary
+
   # Runs the suite against the bundle npm users install. Pushes and pull
   # requests test only the newest Node, to save runner time. Releases pass
   # full-matrix to also test the oldest Node it supports. macOS is left out:
