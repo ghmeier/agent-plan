@@ -1,11 +1,11 @@
 ---
 title: CLI Distribution
-status: active
+status: completed
 tags:
   - cli
   - distribution
 created: 2026-09-11
-updated: 2026-12-15
+updated: 2026-12-23
 ---
 
 # CLI Distribution
