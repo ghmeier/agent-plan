@@ -259,6 +259,7 @@ Development uses Bun; the published CLI runs on Node.
 bun run build          # bundles dist/apl.js, the Node CLI npm publishes
 bun run test:dist      # runs the tests against dist/apl.js under Node
 bun run build:binary   # compiles a standalone dist/apl
+bun run test:binary    # runs the tests against the standalone dist/apl
 ```
 
 To link the CLI globally from a clone:
