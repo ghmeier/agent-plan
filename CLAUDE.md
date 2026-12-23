@@ -1,6 +1,6 @@
 # agent-plan (`apl`)
 
-A TypeScript CLI, developed with Bun and published for Node, that stores agent-written markdown (plans, research, handoffs) on an orphan git branch (`apl`), so it never touches the code branch. See README.md for user-facing behavior; keep it in sync when commands or flags change.
+A TypeScript CLI, developed with Bun and published for Node, that stores agent-written markdown (plans, research, handoffs) on an orphan git branch (`apl`), so it never touches the code branch. README.md covers setup and everyday use, and `apl <command> --help` covers every option; keep both in sync when commands or flags change.
 
 ## Commands
 
@@ -16,7 +16,7 @@ bun run test:binary      # build the standalone dist/apl and run the tests again
 
 Run all three (test, typecheck, lint) before calling work done. Run the full suite with `bun run test`, not bare `bun test`: Bun runs 20 tests at once regardless of cores, and on a machine with fewer cores each test slows until it passes the 5s timeout.
 
-Releases are published to npm as `@ghmeier/agent-plan`, and as standalone binaries on a GitHub release, by `.github/workflows/publish.yml` when a `v*` tag is pushed; see README "Releasing". The binaries are native code from `bun compile`, which can't cross-compile, so `.github/workflows/binaries.yml` builds and tests each one on its own platform. The npm package is `dist/apl.js`, a single Node bundle built by `scripts/build.ts` with no runtime dependencies, so every package in `package.json` is a devDependency. `install.sh` installs a release binary; keep it POSIX `sh`. Workflow actions are locked in `.github/workflows/actions.lock` by [`gh actions-lock`](https://github.com/github/gh-actions-lock); rerun it after changing any `uses:`, and the `verify-lockfile` workflow fails CI if you don't. CI runs on Linux, where git versions can differ from local macOS, so be careful with git behavior that varies across versions.
+Releases are published to npm as `@ghmeier/agent-plan`, as standalone binaries on a GitHub release, and as a cask in `ghmeier/homebrew-tap`, by `.github/workflows/publish.yml` when a `v*` tag is pushed. `scripts/homebrew-cask.sh` writes the cask, and the workflow pushes it with the `HOMEBREW_TAP_TOKEN` secret. The binaries are native code from `bun compile`, which can't cross-compile, so `.github/workflows/binaries.yml` builds and tests each one on its own platform. The npm package is `dist/apl.js`, a single Node bundle built by `scripts/build.ts` with no runtime dependencies, so every package in `package.json` is a devDependency. `install.sh` installs a release binary; keep it POSIX `sh`. Workflow actions are locked in `.github/workflows/actions.lock` by [`gh actions-lock`](https://github.com/github/gh-actions-lock); rerun it after changing any `uses:`, and the `verify-lockfile` workflow fails CI if you don't. CI runs on Linux, where git versions can differ from local macOS, so be careful with git behavior that varies across versions.
 
 ## Layout
 
