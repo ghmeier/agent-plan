@@ -80,3 +80,35 @@ jobs:
       # is stored in the repo, and npm attaches provenance automatically. The
       # bundle was built and tested above, so lifecycle scripts are skipped.
       - run: npm stage publish --ignore-scripts
+
+  # Separate from the release job, so a tap problem can be rerun by itself.
+  homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ghmeier/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Update the cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS
+          mkdir -p tap/Casks
+          scripts/homebrew-cask.sh "$GITHUB_REF_NAME" SHA256SUMS > tap/Casks/apl.rb
+          cd tap
+          git add Casks/apl.rb
+          if git diff --cached --quiet; then
+            echo "The cask is already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Brew cask update for apl version $GITHUB_REF_NAME"
+          git push
