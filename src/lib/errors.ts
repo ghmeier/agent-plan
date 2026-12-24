@@ -10,7 +10,9 @@ export class AgentPlanError extends Error {
 
 export class NotInitializedError extends AgentPlanError {
   constructor() {
-    super("Doc storage is not initialized. Run 'apl init' first.");
+    super(
+      "This repo has no docs yet. 'apl new' creates the first one, and 'apl init' chooses where they are kept.",
+    );
     this.name = "NotInitializedError";
   }
 }

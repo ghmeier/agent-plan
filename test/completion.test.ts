@@ -231,6 +231,7 @@ describe.skipIf(!HAS_BASH)("bash completion", () => {
     {
       line: ["apl", ""],
       expected: [
+        "setup",
         "init",
         "new",
         "add",

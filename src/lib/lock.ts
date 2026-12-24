@@ -10,6 +10,14 @@ const POLL_INTERVAL_MS = 100;
 const MISSING_PID_GRACE_MS = 10_000;
 
 /**
+ * The pid of the apl process that holds the lock, for the processes it starts.
+ * `git worktree add` runs the repo's post-checkout hook, and a hook that calls
+ * apl would otherwise wait for a lock that is only released once it returns.
+ * INTERNAL_ENV_VAR can't stand in for this: git gets it without the lock too.
+ */
+const HOLDER_ENV_VAR = "APL_LOCK_HOLDER";
+
+/**
  * Runs `fn` while holding the lock for the docs store, which every checkout of a
  * repo shares. The plugin's Stop hook runs in the background, so a sync can still
  * be running when the next turn ends, and other sessions in the same repo sync or
@@ -18,12 +26,26 @@ const MISSING_PID_GRACE_MS = 10_000;
  */
 export async function withStoreLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
   const lockDir = path.join(await getGitCommonDir(repoRoot), "agent-plan", "store.lock");
+  if (await heldByParent(lockDir)) return fn();
+
   await acquire(lockDir);
+  process.env[HOLDER_ENV_VAR] = String(process.pid);
   try {
     return await fn();
   } finally {
+    delete process.env[HOLDER_ENV_VAR];
     await rm(lockDir, { recursive: true, force: true });
   }
+}
+
+/** Compares with the lock itself, so another repo's lock, or one released since, doesn't count. */
+async function heldByParent(lockDir: string): Promise<boolean> {
+  const holder = process.env[HOLDER_ENV_VAR];
+  return holder !== undefined && holder === (await readHolder(lockDir));
+}
+
+function readHolder(lockDir: string): Promise<string> {
+  return readFile(path.join(lockDir, "pid"), "utf8").catch(() => "");
 }
 
 async function acquire(lockDir: string): Promise<void> {
@@ -51,10 +73,7 @@ async function acquire(lockDir: string): Promise<void> {
 }
 
 async function holderIsGone(lockDir: string): Promise<boolean> {
-  const pid = Number.parseInt(
-    await readFile(path.join(lockDir, "pid"), "utf8").catch(() => ""),
-    10,
-  );
+  const pid = Number.parseInt(await readHolder(lockDir), 10);
   if (Number.isNaN(pid)) {
     const created = await stat(lockDir).catch(() => null);
     return created === null || Date.now() - created.mtimeMs > MISSING_PID_GRACE_MS;

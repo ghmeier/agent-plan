@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { STORE_LINK_NAME } from "../types";
 import { AgentPlanError, NotARepoError } from "./errors";
 import { execGit, runGit } from "./git";
 
@@ -32,7 +33,7 @@ export async function findRepoRoot(startDir?: string): Promise<string> {
 }
 
 const repoRootOf = cachedByKey(async (cwd: string): Promise<string> => {
-  const toplevel = await runGit(["rev-parse", "--show-toplevel"], cwd);
+  const toplevel = await runGit(["rev-parse", "--show-toplevel"], cwd, { anyFolder: true });
   if (toplevel.exitCode !== 0) throw new NotARepoError();
 
   const root = toplevel.stdout.trim();
@@ -50,9 +51,6 @@ export async function realpathSafe(p: string): Promise<string> {
     return p;
   }
 }
-
-/** The name of the symlink to the store that apl keeps in every checkout. */
-export const STORE_LINK_NAME = ".apl";
 
 function repoRelative(repoRoot: string, absolutePath: string): string | null {
   const relative = path.relative(repoRoot, absolutePath);
@@ -126,4 +124,23 @@ export async function getMainWorktreeRoot(repoRoot: string): Promise<string> {
 /** Returns the path to the config file stored inside the shared git directory. */
 export function getConfigPath(gitCommonDir: string): string {
   return path.join(gitCommonDir, "agent-plan", "config.json");
+}
+
+interface WorktreeEntry {
+  path: string;
+  branch?: string;
+}
+
+export async function listWorktrees(repoRoot: string): Promise<WorktreeEntry[]> {
+  const output = await execGit(["worktree", "list", "--porcelain"], repoRoot);
+  const entries: WorktreeEntry[] = [];
+  for (const line of output.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      entries.push({ path: line.slice("worktree ".length) });
+    } else if (line.startsWith("branch refs/heads/")) {
+      const current = entries.at(-1);
+      if (current) current.branch = line.slice("branch refs/heads/".length);
+    }
+  }
+  return entries;
 }

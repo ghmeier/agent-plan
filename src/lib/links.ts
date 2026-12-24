@@ -1,10 +1,11 @@
 import path, { join } from "node:path";
 import type { PlanConfig } from "../types";
+import { STORE_LINK_NAME } from "../types";
 import { readConfig } from "./config";
 import { AgentPlanError, FileNotFoundError } from "./errors";
 import { fileExists, readTextIfExists } from "./fs";
 import { branchExists, execGit, runGit, SKIP_CODE_HOOKS } from "./git";
-import { realpathSafe, STORE_LINK_NAME } from "./paths";
+import { realpathSafe } from "./paths";
 import { isDocPath, listMarkdownFiles } from "./plan-files";
 
 /**

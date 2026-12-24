@@ -20,7 +20,7 @@ _apl_completions() {
     prev="\${COMP_WORDS[COMP_CWORD-1]}"
   fi
 
-  local subcommands="init new add commit sync pull status log show ls search diff types link unlink links set completion"
+  local subcommands="setup init new add commit sync pull status log show ls search diff types link unlink links set completion"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     COMPREPLY=($(compgen -W "$subcommands" -- "$cur"))
@@ -143,6 +143,9 @@ _apl_completions() {
     pull)
       COMPREPLY=($(compgen -W "--quiet" -- "$cur"))
       ;;
+    setup)
+      COMPREPLY=($(compgen -W "--yes --check" -- "$cur"))
+      ;;
     init)
       COMPREPLY=($(compgen -W "--branch --auto-commit --no-auto-commit" -- "$cur"))
       ;;
@@ -187,6 +190,7 @@ _apl() {
     subcmd)
       local -a subcommands
       subcommands=(
+        'setup:Set up Claude Code and Codex on this machine'
         'init:Initialize doc storage'
         'new:Create a doc from a template'
         'add:Add files to doc storage'
@@ -288,6 +292,11 @@ _apl() {
         pull)
           _arguments '--quiet[Print nothing unless something goes wrong]'
           ;;
+        setup)
+          _arguments \\
+            '--yes[Let the agents run apl without asking you]' \\
+            '--check[Change nothing and show what is missing]'
+          ;;
         init)
           _arguments \\
             '--branch[Branch name for doc storage]:branch:()' \\
@@ -324,6 +333,7 @@ function fishScript(): string {
 complete -c apl -f
 
 # Subcommands
+complete -c apl -n '__fish_use_subcommand' -a setup      -d 'Set up Claude Code and Codex on this machine'
 complete -c apl -n '__fish_use_subcommand' -a init       -d 'Initialize doc storage'
 complete -c apl -n '__fish_use_subcommand' -a new        -d 'Create a doc from a template'
 complete -c apl -n '__fish_use_subcommand' -a add        -d 'Add files to doc storage'
@@ -407,6 +417,10 @@ complete -c apl -n '__fish_seen_subcommand_from types status' -l json -d 'Output
 # sync / pull
 complete -c apl -n '__fish_seen_subcommand_from sync' -l if-changed -d 'Only sync when there are local changes'
 complete -c apl -n '__fish_seen_subcommand_from pull' -s q -l quiet -d 'Print nothing unless something goes wrong'
+
+# setup
+complete -c apl -n '__fish_seen_subcommand_from setup' -l yes   -d 'Let the agents run apl without asking you'
+complete -c apl -n '__fish_seen_subcommand_from setup' -l check -d 'Change nothing and show what is missing'
 
 # init
 complete -c apl -n '__fish_seen_subcommand_from init' -l branch        -d 'Branch name'
