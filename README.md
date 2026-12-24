@@ -21,21 +21,19 @@ bun i -g @ghmeier/agent-plan
 Or download [`install.sh`](https://github.com/ghmeier/agent-plan/releases/latest/download/install.sh) and run
 `sh install.sh`, which verifies the release binary and puts it in `~/.local/bin`.
 
-Then add the plugin, which teaches your agent to use `apl` and syncs docs after each turn.
-
-Claude Code:
+Then set up your agents:
 
 ```bash
-claude plugin marketplace add ghmeier/agent-plan
-claude plugin install agent-plan@agent-plan
+apl setup
 ```
 
-Codex, where you also run `/hooks` in a session and trust the two agent-plan hooks:
+It installs the plugin in Claude Code and Codex, whichever you have, which teaches them to use `apl` and syncs docs after
+each turn. It also asks whether each may run `apl` without your permission. Codex needs that, because its sandbox
+otherwise blocks `apl` from committing and syncing docs. Then start a new session. Codex asks you to review the plugin's
+hooks first.
 
-```bash
-codex plugin marketplace add ghmeier/agent-plan
-codex plugin add agent-plan@agent-plan
-```
+In a script, such as a cloud environment's setup script, run `apl setup --yes`. If something does not work,
+`apl setup --check` shows what is missing.
 
 ## Set up a repository
 

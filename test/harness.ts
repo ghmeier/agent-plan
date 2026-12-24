@@ -109,6 +109,32 @@ export function apl(
   return run([...CLI_COMMAND, ...args], cwd, options);
 }
 
+/** Runs the `apl` CLI under test in a terminal, with `typed` already typed. Its output is in `stdout`. */
+export async function aplInTerminal(
+  cwd: string,
+  args: readonly string[],
+  typed: string,
+  options: RunOptions = {},
+): Promise<CommandResult> {
+  const decoder = new TextDecoder();
+  let stdout = "";
+  const proc = Bun.spawn([...CLI_COMMAND, ...args], {
+    cwd,
+    env: { ...testEnv, ...options.env },
+    terminal: {
+      cols: 200,
+      rows: 50,
+      data: (_terminal, chunk) => {
+        stdout += decoder.decode(chunk, { stream: true });
+      },
+    },
+  });
+  proc.terminal?.write(typed);
+  const exitCode = await proc.exited;
+  proc.terminal?.close();
+  return { stdout, stderr: "", exitCode };
+}
+
 /**
  * Runs git for arranging state the CLI doesn't own (remotes, commits in the
  * code repo) and for inspecting what reached a remote. Throws on failure so a

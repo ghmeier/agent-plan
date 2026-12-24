@@ -16,6 +16,7 @@ import { registerNew } from "./commands/new";
 import { registerPull } from "./commands/pull";
 import { registerSearch } from "./commands/search";
 import { registerSet } from "./commands/set";
+import { registerSetup } from "./commands/setup";
 import { registerShow } from "./commands/show";
 import { registerStatus } from "./commands/status";
 import { registerSync } from "./commands/sync";
@@ -38,6 +39,7 @@ program.hook("preAction", (thisCommand) => {
   }
 });
 
+registerSetup(program);
 registerInit(program);
 registerNew(program);
 registerAdd(program);
