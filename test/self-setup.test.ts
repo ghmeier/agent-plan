@@ -519,22 +519,28 @@ describe("session start in a new clone", () => {
     ["hooks.json", "Stop"],
     ["codex-hooks.json", "SessionStart"],
     ["codex-hooks.json", "Stop"],
-  ])("the plugin's %s does nothing at %s in a directory that was deleted", async (file, event) => {
-    await using temp = await createTempDir();
-    const { hooks } = await Bun.file(join(PLUGIN_HOOKS_DIR, file)).json();
-    const { command } = hooks[event][0].hooks[0];
+  ])(
+    "the plugin's %s runs apl at %s except in a directory that was deleted",
+    async (file, event) => {
+      await using temp = await createTempDir();
+      const { hooks } = await Bun.file(join(PLUGIN_HOOKS_DIR, file)).json();
+      const { command } = hooks[event][0].hooks[0];
 
-    // The compiled binary fails in such a directory before it reaches our code.
-    await writeScript(join(temp.dir, "apl"), "echo it ran; exit 1");
+      // The compiled binary fails in such a directory before it reaches our code.
+      await writeScript(join(temp.dir, "apl"), "echo it ran; exit 1");
+      const env = { PATH: `${temp.dir}:${process.env.PATH}` };
 
-    const result = await run(
-      ["sh", "-c", 'mkdir gone && cd gone && rmdir ../gone && exec sh -c "$1"', "sh", command],
-      temp.dir,
-      { env: { PATH: `${temp.dir}:${process.env.PATH}` } },
-    );
+      const inDirectory = await run(["sh", "-c", command], temp.dir, { env });
+      const result = await run(
+        ["sh", "-c", 'mkdir gone && cd gone && rmdir ../gone && exec sh -c "$1"', "sh", command],
+        temp.dir,
+        { env },
+      );
 
-    expect(result).toMatchObject({ exitCode: 0, stdout: "" });
-  });
+      expect(inDirectory.exitCode).toBe(1);
+      expect(result).toMatchObject({ exitCode: 0, stdout: "" });
+    },
+  );
 
   test(
     "docs that can't be read are reported in the session's context",
