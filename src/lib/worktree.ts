@@ -135,6 +135,8 @@ async function checkOutOverStrayDirectory(
   try {
     await execGit(["worktree", "add", "--quiet", storeDir, branch], repoRoot);
   } catch (err) {
+    // A failing post-checkout hook fails the command after the checkout.
+    await runGit(["worktree", "remove", "--force", storeDir], repoRoot);
     await rename(strayDir, storeDir);
     await rm(asideDir, { recursive: true });
     throw err;
@@ -147,7 +149,7 @@ async function checkOutOverStrayDirectory(
   }
 }
 
-async function listFilesRecursive(dir: string, base = dir): Promise<string[]> {
+export async function listFilesRecursive(dir: string, base = dir): Promise<string[]> {
   const files: string[] = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const fullPath = path.join(dir, entry.name);
@@ -165,7 +167,7 @@ async function listFilesRecursive(dir: string, base = dir): Promise<string[]> {
  * `readStored` returns the store's content for a file, or null when the
  * store has no such file.
  */
-async function assertNoConflicts(
+export async function assertNoConflicts(
   strayDir: string,
   files: string[],
   readStored: (file: string) => Promise<string | null>,

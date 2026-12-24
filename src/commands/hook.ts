@@ -8,8 +8,9 @@ import { parseFrontmatter } from "../lib/frontmatter";
 import { readTextIfExists } from "../lib/fs";
 import { branchExists, type GitOptions } from "../lib/git";
 import { currentBranch, currentLinkOfBranch, readRecordedLinks } from "../lib/links";
-import { findRepoRoot } from "../lib/paths";
-import { FIRST_FETCH, setUpFromOrigin } from "../lib/self-setup";
+import { findRepoRoot, getGitCommonDir } from "../lib/paths";
+import { UNATTENDED_FETCH } from "../lib/remote";
+import { findCloneToSetUp, setUpFromOrigin } from "../lib/self-setup";
 import { ensureStore } from "../lib/worktree";
 import { findDocs } from "./ls";
 import { pullDocs } from "./pull";
@@ -29,23 +30,28 @@ async function docsEnabledHere(): Promise<boolean> {
   }
 }
 
+/** Receives the lines that a hook adds to the session's context. */
+type Print = (line: string) => void;
+
+function reasonOf(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).trim().replace(/\s*\n\s*/g, " ");
+}
+
 /**
  * Sets up a new clone, so that nobody has to run `apl init` in a repo that
- * already keeps docs. The note says so, or why it failed.
+ * already keeps docs. Says so, or why it failed.
  */
-async function setUpNewClone(): Promise<{
-  result: "done" | "not needed" | "failed";
-  note?: string;
-}> {
+async function setUpNewClone(
+  repoRoot: string,
+  print: Print,
+): Promise<"done" | "not needed" | "failed"> {
   try {
-    if (!(await setUpFromOrigin())) return { result: "not needed" };
-    return { result: "done", note: "apl set itself up from origin's docs branch." };
+    if (!(await setUpFromOrigin(repoRoot))) return "not needed";
+    print("apl set itself up from origin's docs branch.");
+    return "done";
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      result: "failed",
-      note: `apl could not set itself up from origin's docs branch: ${message.trim().replace(/\s*\n\s*/g, " ")}`,
-    };
+    print(`apl could not set itself up from origin's docs branch: ${reasonOf(err)}`);
+    return "failed";
   }
 }
 
@@ -57,15 +63,15 @@ async function setUpNewClone(): Promise<{
  * that output rather than failing the hook, so the session still starts with
  * the list.
  */
-async function sessionStart(options: { fetch?: GitOptions }): Promise<void> {
+async function printDocsContext(print: Print, options: { fetch?: GitOptions }): Promise<void> {
   try {
     await pullDocs({ quiet: true, fetch: options.fetch });
   } catch (err) {
     const message = err instanceof AgentPlanError ? err.message : String(err);
-    console.log(`apl could not pull teammates' doc changes: ${message}`);
+    print(`apl could not pull teammates' doc changes: ${message}`);
   }
 
-  console.log(
+  print(
     "This repo keeps plans, research, and handoffs in .apl/. Load the agent-plan:apl skill before reading or writing them.",
   );
 
@@ -77,9 +83,9 @@ async function sessionStart(options: { fetch?: GitOptions }): Promise<void> {
   const open = await findDocs(storeDir, { type: handoff.name, status: handoff.defaultStatus });
   if (open.length === 0) return;
 
-  console.log("Open handoffs in .apl/ (read one with `apl show <path>`):");
+  print("Open handoffs in .apl/ (read one with `apl show <path>`):");
   for (const doc of open) {
-    console.log(`- ${doc.file}${doc.meta.title ? `: ${doc.meta.title}` : ""}`);
+    print(`- ${doc.file}${doc.meta.title ? `: ${doc.meta.title}` : ""}`);
   }
 }
 
@@ -88,7 +94,7 @@ async function sessionStart(options: { fetch?: GitOptions }): Promise<void> {
  * starts on a work branch is pointed at its plan. Only reads: it records no
  * link.
  */
-async function printLinkedDocs(): Promise<void> {
+async function printLinkedDocs(print: Print): Promise<void> {
   const repoRoot = await findRepoRoot();
   const branch = await currentBranch(repoRoot);
   if (!branch) return;
@@ -106,8 +112,8 @@ async function printLinkedDocs(): Promise<void> {
   }
   if (lines.length === 0) return;
 
-  console.log("Docs linked to this branch (read them with `apl show --branch`):");
-  for (const line of lines) console.log(line);
+  print("Docs linked to this branch (read them with `apl show --branch`):");
+  for (const line of lines) print(line);
 }
 
 /**
@@ -118,7 +124,7 @@ async function printLinkedDocs(): Promise<void> {
  * no equivalent for background hooks, so there a conflict surfaces at the
  * next session start, when the pull fails.
  */
-async function stop(): Promise<void> {
+async function publishDocs(): Promise<void> {
   try {
     await syncPlans({ ifChanged: true });
   } catch (err) {
@@ -127,71 +133,113 @@ async function stop(): Promise<void> {
   }
 }
 
-const HOOK_EVENTS = ["session-start", "stop"];
-
 /** More clones than this look like a folder of all someone's projects, not the work of one session. */
 const MAX_CLONES = 10;
 
 /**
  * The clones a session works in: the one it runs in or, as in a cloud session
- * with several repos, those directly inside the folder it runs in.
+ * with several repos, those directly inside the folder it runs in. None when
+ * the folder is gone, as after an agent removed the worktree it ran in.
  */
-async function sessionClones(): Promise<string[]> {
-  const cwd = process.cwd();
-  const isInRepo = await findRepoRoot().then(
-    () => true,
-    () => false,
-  );
-  if (isInRepo) return [cwd];
+async function sessionClones(): Promise<{ clones: string[]; inFolder: boolean }> {
+  try {
+    const cwd = process.cwd();
+    const isInRepo = await findRepoRoot().then(
+      () => true,
+      () => false,
+    );
+    if (isInRepo) return { clones: [cwd], inFolder: false };
 
-  const clones: string[] = [];
-  for (const entry of await readdir(cwd, { withFileTypes: true })) {
-    const directory = join(cwd, entry.name);
-    const hasGit = () => stat(join(directory, ".git")).then(Boolean, () => false);
-    if (entry.isDirectory() && (await hasGit())) clones.push(directory);
+    const clones: string[] = [];
+    for (const entry of await readdir(cwd, { withFileTypes: true })) {
+      const directory = join(cwd, entry.name);
+      const hasGit = () => stat(join(directory, ".git")).then(Boolean, () => false);
+      if (entry.isDirectory() && (await hasGit())) clones.push(directory);
+    }
+    return { clones: clones.length > MAX_CLONES ? [] : clones.sort(), inFolder: true };
+  } catch {
+    return { clones: [], inFolder: false };
   }
-  return clones.length > MAX_CLONES ? [] : clones.sort();
 }
 
-/** Runs the hook in the current directory. `heading` goes above its output, if it has any. */
-async function runHook(event: string, heading?: string): Promise<void> {
-  if (event === "stop") {
-    if (await docsEnabledHere()) await stop();
-    return;
-  }
-  const { result, note } = await setUpNewClone();
-  const enabled = result !== "failed" && (await docsEnabledHere());
-  if (heading && (note || enabled)) console.log(heading);
-  if (note) console.log(note);
-  if (!enabled) return;
-  await sessionStart({ fetch: result === "done" ? FIRST_FETCH : undefined });
-  await printLinkedDocs();
-}
-
-/** Runs the hook in each clone, so that a failure in one doesn't keep it from the others. */
-async function runHookInClones(event: string, clones: string[]): Promise<void> {
-  const failures: string[] = [];
+/** The clones without those that share their docs with one before them, as worktrees of one repo do. */
+async function withoutSharedDocs(clones: string[]): Promise<Set<string>> {
+  const byGitDir = new Map<string, string>();
   for (const clone of clones) {
-    process.chdir(clone);
+    const gitDir = await getGitCommonDir(clone).catch(() => clone);
+    if (!byGitDir.has(gitDir)) byGitDir.set(gitDir, clone);
+  }
+  return new Set(byGitDir.values());
+}
+
+/**
+ * Prints each clone's context. A failure in one is part of it, because an
+ * agent drops the output of a hook that fails, and with it the other clones'.
+ */
+async function sessionStart(): Promise<void> {
+  const { clones, inFolder } = await sessionClones();
+  const distinct = await withoutSharedDocs(clones);
+  // All at once, so that several origins that don't answer cost one time limit.
+  const toSetUp = new Map(
+    await Promise.all(
+      [...distinct].map(async (clone) => [clone, await findCloneToSetUp(clone)] as const),
+    ),
+  );
+
+  for (const clone of clones) {
+    const lines: string[] = [];
+    const print = (line: string) => lines.push(line);
     try {
-      await runHook(event, `In ${basename(clone)}/:`);
+      process.chdir(clone);
+      if (distinct.has(clone)) await startIn(toSetUp.get(clone) ?? null, print);
+      else if (await docsEnabledHere()) await printLinkedDocs(print);
     } catch (err) {
-      failures.push(`${basename(clone)}: ${err instanceof Error ? err.message : String(err)}`);
+      print(`apl could not read this repo's docs: ${reasonOf(err)}`);
+    }
+    if (lines.length === 0) continue;
+    if (inFolder) console.log(`In ${basename(clone)}/:`);
+    console.log(lines.join("\n"));
+  }
+}
+
+/** Runs the session-start hook in the current directory. */
+async function startIn(cloneToSetUp: string | null, print: Print): Promise<void> {
+  const setUp = cloneToSetUp === null ? "not needed" : await setUpNewClone(cloneToSetUp, print);
+  if (setUp === "failed" || !(await docsEnabledHere())) return;
+  await printDocsContext(print, { fetch: setUp === "done" ? UNATTENDED_FETCH : undefined });
+  await printLinkedDocs(print);
+}
+
+/** Publishes each clone's docs. A failure in one doesn't keep the others from being published. */
+async function stop(): Promise<void> {
+  const { clones, inFolder } = await sessionClones();
+  const failures: string[] = [];
+  for (const clone of await withoutSharedDocs(clones)) {
+    try {
+      process.chdir(clone);
+      if (await docsEnabledHere()) await publishDocs();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      failures.push(inFolder ? `${basename(clone)}: ${message}` : message);
     }
   }
   if (failures.length > 0) throw new AgentPlanError(failures.join("\n"), 2);
 }
+
+const HOOKS = new Map([
+  ["session-start", sessionStart],
+  ["stop", stop],
+]);
 
 export function registerHook(program: Command): void {
   program
     .command("hook <event>", { hidden: true })
     .description("Run the agent plugin's hook for an event (session-start or stop)")
     .action(async (event: string) => {
-      if (!HOOK_EVENTS.includes(event)) {
+      const hook = HOOKS.get(event);
+      if (!hook) {
         throw new AgentPlanError(`Unknown hook event "${event}". Use session-start or stop.`);
       }
-      const clones = await sessionClones();
-      if (clones[0] === process.cwd()) return runHook(event);
-      await runHookInClones(event, clones);
+      await hook();
     });
 }

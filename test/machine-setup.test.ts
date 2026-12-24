@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir, readdir, symlink } from "node:fs/promises";
+import { chmod, link, mkdir, readdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -278,6 +278,11 @@ describe("the user's own settings", () => {
       before: `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": []}}`,
       after: `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["${CLAUDE_RULE}"]}}`,
     },
+    {
+      layout: "a repeated name, of which the last one counts",
+      before: `{"permissions": {"allow": ["Read"]}, "enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["Edit"]}}`,
+      after: `{"permissions": {"allow": ["Read"]}, "enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["Edit", "${CLAUDE_RULE}"]}}`,
+    },
   ])("Claude Code's settings keep every character: $layout", async ({ before, after }) => {
     await using machine = await createMachine({ claude: INSTALLS_IN_CLAUDE });
     await machine.write(CLAUDE_SETTINGS, before);
@@ -285,6 +290,24 @@ describe("the user's own settings", () => {
     await setup(machine, "--yes");
 
     expect(await machine.read(CLAUDE_SETTINGS)).toBe(after);
+  });
+
+  test("a linked settings file is replaced in one step and keeps its link and mode", async () => {
+    await using machine = await createMachine({ claude: INSTALLS_IN_CLAUDE });
+    await machine.write("dotfiles/settings.json", CLAUDE_WITH_PLUGIN);
+    const target = join(machine.dir, "dotfiles", "settings.json");
+    await chmod(target, 0o640);
+    // Another name for the old file, which would change if it were written in place.
+    await link(target, join(machine.dir, "before.json"));
+    await mkdir(join(machine.dir, ".claude"));
+    await symlink(target, join(machine.dir, CLAUDE_SETTINGS));
+
+    await setup(machine, "--yes");
+
+    expect(await machine.read("dotfiles/settings.json")).toContain(CLAUDE_RULE);
+    expect((await stat(target)).mode & 0o777).toBe(0o640);
+    expect(await machine.read("before.json")).toBe(CLAUDE_WITH_PLUGIN);
+    expect(await readdir(join(machine.dir, "dotfiles"))).toEqual(["settings.json"]);
   });
 
   test("Codex's other rules are kept, also without a final newline", async () => {

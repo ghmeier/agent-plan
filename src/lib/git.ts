@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { AgentPlanError } from "./errors";
 
 export interface GitResult {
   exitCode: number;
@@ -24,6 +25,11 @@ export const SKIP_CODE_HOOKS = "--no-verify";
 export interface GitOptions {
   /** Kills git after this long, which then counts as a failed command. */
   timeoutMs?: number;
+  /**
+   * Makes git fail instead of asking for credentials, a passphrase, or a host
+   * key, in the terminal or in a window.
+   */
+  noPrompts?: boolean;
 }
 
 /** Runs git in `cwd` and returns its output without throwing on a non-zero exit. */
@@ -32,14 +38,22 @@ export async function runGit(
   cwd: string,
   options: GitOptions = {},
 ): Promise<GitResult> {
-  const { timeoutMs } = options;
+  const { timeoutMs, noPrompts = false } = options;
+  // Its own process group, so that a timeout also ends the ssh or
+  // git-remote-https child that git is waiting for. Such a group can't read
+  // from the terminal, so it is only for commands that never ask.
+  const detached = timeoutMs !== undefined && noPrompts;
   const proc = spawn("git", args, {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, [INTERNAL_ENV_VAR]: "1" },
-    // Its own process group, so that a timeout also ends the ssh or
-    // git-remote-https child that git is waiting for.
-    detached: timeoutMs !== undefined,
+    env: {
+      ...process.env,
+      ...(noPrompts ? await promptFreeEnvironment(cwd) : {}),
+      // apl reads git's messages, which are otherwise in the user's language.
+      LC_ALL: "C",
+      [INTERNAL_ENV_VAR]: "1",
+    },
+    detached,
   });
 
   let stdout = "";
@@ -56,7 +70,7 @@ export async function runGit(
   });
   if (timeoutMs === undefined) return { exitCode: await closed, stdout, stderr };
 
-  const exitCode = await endAfter(proc, closed, timeoutMs);
+  const exitCode = await endAfter(proc, closed, timeoutMs, detached);
   if (exitCode === null) {
     return { exitCode: 1, stdout, stderr: `git ${args[0]} took longer than ${timeoutMs / 1000}s` };
   }
@@ -67,14 +81,15 @@ const KILL_GRACE_MS = 1_000;
 const TERMINATING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /**
- * Waits for a detached git command, and ends its whole process group after
- * `timeoutMs`, returning null, or when apl itself is told to stop. Being in
- * its own group, git doesn't get the terminal's signals.
+ * Waits for a git command, and ends it after `timeoutMs`, returning null, or
+ * when apl itself is told to stop, together with its process group when it has
+ * its own. In that case git doesn't get the terminal's signals.
  */
 async function endAfter(
   proc: ChildProcess,
   closed: Promise<number>,
   timeoutMs: number,
+  hasOwnGroup: boolean,
 ): Promise<number | null> {
   let wake = () => {};
   let received: NodeJS.Signals | undefined;
@@ -94,14 +109,14 @@ async function endAfter(
 
     // Git removes its lock files on SIGTERM but not on SIGKILL, and a lock file
     // left behind makes later git commands fail.
-    signalGroup(proc, "SIGTERM");
+    end(proc, "SIGTERM", hasOwnGroup);
     const grace = new AbortController();
     await Promise.race([
       closed,
       sleep(KILL_GRACE_MS, undefined, { signal: grace.signal }).catch(() => {}),
     ]);
     grace.abort();
-    signalGroup(proc, "SIGKILL");
+    end(proc, "SIGKILL", hasOwnGroup);
     // A process that left the group could still hold the pipes open.
     proc.stdout?.destroy();
     proc.stderr?.destroy();
@@ -113,39 +128,55 @@ async function endAfter(
   }
 }
 
-function signalGroup(proc: ChildProcess, signal: NodeJS.Signals): void {
-  if (proc.pid === undefined) return;
-  try {
-    process.kill(-proc.pid, signal);
-  } catch {
-    // The group is already gone, or the platform has no process groups.
-    proc.kill(signal);
+function end(proc: ChildProcess, signal: NodeJS.Signals, hasOwnGroup: boolean): void {
+  if (hasOwnGroup && proc.pid !== undefined) {
+    try {
+      process.kill(-proc.pid, signal);
+      return;
+    } catch {
+      // The group is already gone, or the platform has no process groups.
+    }
   }
+  proc.kill(signal);
 }
 
-/**
- * Makes every git command this process runs from now on fail instead of
- * asking for credentials, a passphrase, or a host key, in the terminal or in a
- * window. Keeps the user's own ssh command, which often selects a key.
- */
-export async function forbidGitPrompts(repoRoot: string): Promise<void> {
+/** Keeps the ssh command that is configured for the repo at `cwd`, which often selects a key. */
+async function promptFreeEnvironment(cwd: string): Promise<Record<string, string>> {
   const { GIT_SSH_COMMAND, GIT_SSH } = process.env;
-  const configured = (await runGit(["config", "core.sshCommand"], repoRoot)).stdout.trim();
+  const configured = (await runGit(["config", "core.sshCommand"], cwd)).stdout.trim();
   const program = GIT_SSH ? `'${GIT_SSH.replaceAll("'", "'\\''")}'` : "ssh";
-  Object.assign(process.env, {
+  return {
     GIT_TERMINAL_PROMPT: "0",
     // Empty turns askpass programs off, including core.askPass and SSH_ASKPASS.
     GIT_ASKPASS: "",
     // Git Credential Manager opens a window unless told not to.
     GCM_INTERACTIVE: "never",
     GIT_SSH_COMMAND: `${GIT_SSH_COMMAND || configured || program} -o BatchMode=yes`,
-  });
+  };
+}
+
+const NO_IDENTITY =
+  /Please tell me who you are|empty ident name|unable to auto-detect email address|no (?:name|email) was given/;
+
+function assertIdentityKnown(stderr: string): void {
+  if (!NO_IDENTITY.test(stderr)) return;
+  throw new AgentPlanError(
+    "Git doesn't know who you are, so apl can't commit docs. Set both of these, then run the command again: " +
+      "git config --global user.name 'Your Name' and git config --global user.email you@example.com",
+  );
+}
+
+/** Throws when git has no name or email to commit with in `repoRoot`. */
+export async function assertCanCommit(repoRoot: string): Promise<void> {
+  assertIdentityKnown((await runGit(["var", "GIT_COMMITTER_IDENT"], repoRoot)).stderr);
+  assertIdentityKnown((await runGit(["var", "GIT_AUTHOR_IDENT"], repoRoot)).stderr);
 }
 
 /** Runs git in `cwd` and returns trimmed stdout. Throws on a non-zero exit. */
 export async function execGit(args: string[], cwd: string): Promise<string> {
   const { exitCode, stdout, stderr } = await runGit(args, cwd);
   if (exitCode !== 0) {
+    assertIdentityKnown(stderr);
     throw new Error(`git ${args.join(" ")} failed (exit ${exitCode}): ${stderr.trim()}`);
   }
   return stdout.trim();

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir, rename, rm, utimes } from "node:fs/promises";
+import { mkdir, rename, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import {
   addOrigin,
@@ -12,9 +12,14 @@ import {
   createSecondaryCheckout,
   createTempDir,
   git,
+  hangOrigin,
+  hasEnded,
+  holdStoreLock,
   type Repo,
   run,
   type TempDir,
+  waitForContent,
+  writeScript,
 } from "./harness";
 
 const REMOTE_TEST_TIMEOUT_MS = 20_000;
@@ -48,57 +53,6 @@ async function createRepoWithOrigin(remote: TempDir): Promise<Repo> {
 
 function docsBranch(repo: Repo): Promise<string> {
   return git(repo.dir, ["branch", "--list", "apl"]);
-}
-
-function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Waits for `file` to have content, which a stand-in for ssh or the remote writes when it starts. */
-async function waitForContent(file: string): Promise<string> {
-  while (true) {
-    const content = await Bun.file(file)
-      .text()
-      .catch(() => "");
-    if (content !== "") return content;
-    await Bun.sleep(50);
-  }
-}
-
-async function writeScript(path: string, body: string): Promise<void> {
-  await Bun.write(path, `#!/bin/sh\n${body}\n`);
-  await chmod(path, 0o755);
-}
-
-/** Makes `repo` reach origin through an ssh that never answers. Returns the file it logs its pid and arguments to. */
-async function hangOrigin(repo: Repo, scratch: TempDir): Promise<string> {
-  const ssh = join(scratch.dir, "ssh");
-  const log = join(scratch.dir, "log");
-  await writeScript(ssh, `echo "$$ prompt=$GIT_TERMINAL_PROMPT $*" >> ${log}\nexec sleep 60`);
-  await git(repo.dir, ["remote", "add", "origin", "ssh://git@example.com/repo.git"]);
-  await git(repo.dir, ["config", "core.sshCommand", ssh]);
-  await git(repo.dir, ["config", "ssh.variant", "ssh"]);
-  return log;
-}
-
-/** Holds the store lock as this process. Returns a function that releases it. */
-async function holdStoreLock(repo: Repo): Promise<() => Promise<void>> {
-  const lockDir = join(repo.dir, ".git", "agent-plan", "store.lock");
-  await mkdir(lockDir, { recursive: true });
-  await Bun.write(join(lockDir, "pid"), String(process.pid));
-  return () => rm(lockDir, { recursive: true });
-}
-
-async function expectToEnd(pid: number): Promise<void> {
-  // A killed process stays visible until init collects it.
-  const deadline = Date.now() + 5_000;
-  while (isRunning(pid) && Date.now() < deadline) await Bun.sleep(50);
-  expect(isRunning(pid)).toBe(false);
 }
 
 describe("session start in a new clone", () => {
@@ -300,7 +254,7 @@ describe("session start in a new clone", () => {
       expect(result).toEqual(NOTHING);
       const call = await Bun.file(log).text();
       expect(call).toContain("prompt=0 -o BatchMode=yes");
-      await expectToEnd(Number.parseInt(call, 10));
+      expect(await hasEnded(Number.parseInt(call, 10))).toBe(true);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );
@@ -379,8 +333,8 @@ describe("session start in a new clone", () => {
       await using remote = await createRemote();
       await publishDocs(remote);
       await using repo = await createRepoWithOrigin(remote);
-      const config = join(repo.dir, ".git", "agent-plan", "config.json");
-      await mkdir(config, { recursive: true });
+      const hook = join(repo.dir, ".git", "hooks", "post-checkout");
+      await writeScript(hook, "exit 1");
 
       const failed = await startSession(repo.dir);
 
@@ -389,7 +343,7 @@ describe("session start in a new clone", () => {
       expect(await docsBranch(repo)).toBe("");
       expect(await Bun.file(join(repo.storeDir, HANDOFF)).exists()).toBe(false);
 
-      await rm(config, { recursive: true });
+      await rm(hook);
       expect((await startSession(repo.dir)).stdout).toBe(SET_UP_LINE + SESSION_OUTPUT);
     },
     REMOTE_TEST_TIMEOUT_MS,
@@ -472,7 +426,7 @@ describe("session start in a new clone", () => {
       );
 
       expect(result.exitCode).toBe(128 + 15);
-      await expectToEnd(Number.parseInt(await waitForContent(log), 10));
+      expect(await hasEnded(Number.parseInt(await waitForContent(log), 10))).toBe(true);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );
@@ -555,6 +509,149 @@ describe("session start in a new clone", () => {
       await git(repo.dir, ["push", "origin", "--delete", "apl"]);
       await publishDocs(remote);
       expect(await startSession(repo.dir)).toEqual(NOTHING);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test.each(["session-start", "stop"])(
+    "hook %s does nothing in a directory that was deleted",
+    async (event) => {
+      await using temp = await createTempDir();
+
+      const result = await run(
+        ["sh", "-c", `mkdir gone && cd gone && rmdir ../gone && apl hook ${event}`],
+        temp.dir,
+      );
+
+      expect(result).toMatchObject({ exitCode: 0, stdout: "" });
+    },
+  );
+
+  test(
+    "docs that can't be read are reported in the session's context",
+    async () => {
+      await using repo = await createInitializedRepo();
+      await Bun.write(join(repo.storeDir, "config.json"), "{");
+
+      const result = await startSession(repo.dir);
+
+      expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(result.stdout).toMatch(
+        /apl could not read this repo's docs: .*could not parse JSON\n$/,
+      );
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});
+
+describe("a session in the folder above several clones", () => {
+  async function createFolder(remote: TempDir, names: string[]): Promise<TempDir> {
+    const folder = await createTempDir();
+    for (const name of names) {
+      await git(folder.dir, ["clone", "-b", "main", remote.dir, join(folder.dir, name)]);
+    }
+    return folder;
+  }
+
+  test(
+    "a clone whose docs can't be read doesn't hide the others' context",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using folder = await createFolder(remote, ["broken", "shop"]);
+      await startSession(folder.dir);
+      await Bun.write(join(folder.dir, "broken", ".apl", "config.json"), "{");
+
+      const result = await startSession(folder.dir);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toMatch(/^In broken\/:\n(.*\n)*apl could not read this repo's docs: /);
+      expect(result.stdout).toEndWith(`In shop/:\n${SESSION_OUTPUT}`);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "each clone's origin is reached with that clone's own ssh command",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using folder = await createTempDir();
+      const log = join(folder.dir, "log");
+      for (const name of ["one", "two"]) {
+        const ssh = join(folder.dir, `ssh-${name}`);
+        await writeScript(ssh, `echo ${name} >> ${log}\nexec git-upload-pack ${remote.dir}`);
+        const clone = join(folder.dir, name);
+        await git(folder.dir, ["init", clone]);
+        await git(clone, ["remote", "add", "origin", "ssh://git@example.com/repo.git"]);
+        await git(clone, ["config", "core.sshCommand", ssh]);
+        await git(clone, ["config", "ssh.variant", "ssh"]);
+      }
+
+      const result = await startSession(folder.dir);
+
+      expect(result.stdout.split(SET_UP_LINE)).toHaveLength(3);
+      // The check, the set-up, and the first pull.
+      const used = (await Bun.file(log).text()).trim().split("\n");
+      expect(used.sort()).toEqual(["one", "one", "one", "two", "two", "two"]);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test("origins that hang share one time limit", async () => {
+    await using folder = await createTempDir();
+    const ssh = join(folder.dir, "ssh");
+    await writeScript(ssh, "exec sleep 60");
+    for (const name of ["a", "b", "c", "d"]) {
+      const clone = join(folder.dir, name);
+      await git(folder.dir, ["init", clone]);
+      await git(clone, ["remote", "add", "origin", "ssh://git@example.com/repo.git"]);
+      await git(clone, ["config", "core.sshCommand", ssh]);
+      await git(clone, ["config", "ssh.variant", "ssh"]);
+    }
+    const started = Date.now();
+
+    expect(await startSession(folder.dir)).toEqual(NOTHING);
+
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 40_000);
+
+  test(
+    "worktrees of one repo show its docs once, and each branch's linked docs",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using folder = await createFolder(remote, ["app"]);
+      const app = join(folder.dir, "app");
+      await git(app, ["worktree", "add", "-b", "feature", join(folder.dir, "app-feature")]);
+      await apl(app, ["init"]);
+      await apl(app, ["link", HANDOFF, "--branch", "feature"]);
+
+      const result = await startSession(folder.dir);
+
+      expect(result.stdout).toBe(
+        `In app/:\n${SESSION_OUTPUT}In app-feature/:\n` +
+          `Docs linked to this branch (read them with \`apl show --branch\`):\n- ${HANDOFF}: Search ranking\n`,
+      );
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "up to ten clones are looked at, and more than that are left alone",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using folder = await createFolder(remote, ["app"]);
+      const addClone = (name: string) => git(folder.dir, ["init", join(folder.dir, name)]);
+      for (let i = 1; i < 10; i++) await addClone(`other-${i}`);
+
+      const ten = await startSession(folder.dir);
+      await addClone("other-10");
+      const eleven = await startSession(folder.dir);
+
+      expect(ten.stdout).toBe(`In app/:\n${SET_UP_LINE}${SESSION_OUTPUT}`);
+      expect(eleven).toEqual(NOTHING);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

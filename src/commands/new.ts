@@ -68,13 +68,13 @@ async function currentBranch(repoRoot: string): Promise<string> {
  */
 export async function newDoc(typeName: string, name: string, options: NewOptions): Promise<void> {
   const repoRoot = await findRepoRoot();
-  const config = await readConfig(repoRoot);
   const resolveDoc = (types: DocType[]) => {
     const type = findType(types, typeName);
     return { type, docPath: `${type.name}/${normalizeDocName(name, type.name)}` };
   };
-  const storeDir = await withStoreLock(repoRoot, () =>
-    ensureStoreForNewDoc(repoRoot, config, resolveDoc),
+  const storeDir = await withStoreLock(repoRoot, async () =>
+    // Read under the lock: the `apl init` that held it may have changed it.
+    ensureStoreForNewDoc(repoRoot, await readConfig(repoRoot), resolveDoc),
   );
   const { type, docPath } = resolveDoc(await readDocTypes(storeDir));
   const destPath = path.join(storeDir, docPath);

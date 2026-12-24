@@ -305,3 +305,54 @@ export async function readLinks(repo: Repo, args: string[] = []): Promise<Link[]
   if (result.exitCode !== 0) throw new Error(`apl links failed: ${result.stderr}`);
   return (JSON.parse(result.stdout) as { links: Link[] }).links;
 }
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Waits for `file` to have content, which a stand-in for ssh or the remote writes when it starts. */
+export async function waitForContent(file: string): Promise<string> {
+  while (true) {
+    const content = await Bun.file(file)
+      .text()
+      .catch(() => "");
+    if (content !== "") return content;
+    await Bun.sleep(50);
+  }
+}
+
+export async function writeScript(path: string, body: string): Promise<void> {
+  await Bun.write(path, `#!/bin/sh\n${body}\n`);
+  await chmod(path, 0o755);
+}
+
+/** Makes `repo` reach origin through an ssh that never answers. Returns the file it logs its pid and arguments to. */
+export async function hangOrigin(repo: Repo, scratch: TempDir): Promise<string> {
+  const ssh = join(scratch.dir, "ssh");
+  const log = join(scratch.dir, "log");
+  await writeScript(ssh, `echo "$$ prompt=$GIT_TERMINAL_PROMPT $*" >> ${log}\nexec sleep 60`);
+  await git(repo.dir, ["remote", "add", "origin", "ssh://git@example.com/repo.git"]);
+  await git(repo.dir, ["config", "core.sshCommand", ssh]);
+  await git(repo.dir, ["config", "ssh.variant", "ssh"]);
+  return log;
+}
+
+/** Holds the store lock as this process. Returns a function that releases it. */
+export async function holdStoreLock(repo: Repo): Promise<() => Promise<void>> {
+  const lockDir = join(repo.dir, ".git", "agent-plan", "store.lock");
+  await mkdir(lockDir, { recursive: true });
+  await Bun.write(join(lockDir, "pid"), String(process.pid));
+  return () => rm(lockDir, { recursive: true });
+}
+
+/** Waits for a killed process to go. It stays visible until init collects it. */
+export async function hasEnded(pid: number): Promise<boolean> {
+  const deadline = Date.now() + 5_000;
+  while (isRunning(pid) && Date.now() < deadline) await Bun.sleep(50);
+  return !isRunning(pid);
+}

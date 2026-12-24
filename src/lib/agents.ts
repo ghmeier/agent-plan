@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { AgentPlanError } from "./errors";
@@ -80,9 +80,26 @@ function codexPath(name: string): string {
   return path.join(process.env.CODEX_HOME || path.join(homedir(), ".codex"), name);
 }
 
+/**
+ * Replaces the file in one step, so that a crash or a full disk can't leave the
+ * user with half of their settings. A symlink stays one, since dotfiles are often linked.
+ */
 async function writeSettings(file: string, content: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  await writeFile(file, content, { mode: 0o600 });
+  const target = await realpath(file).catch(() => file);
+  const mode = await stat(target).then(
+    (existing) => existing.mode & 0o777,
+    () => 0o600,
+  );
+  const temporary = `${target}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, content, { mode: 0o600 });
+    await chmod(temporary, mode);
+    await rename(temporary, target);
+  } catch (err) {
+    await rm(temporary, { force: true });
+    throw err;
+  }
 }
 
 async function readClaudeSettings(file: string): Promise<string> {

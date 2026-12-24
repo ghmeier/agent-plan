@@ -3,11 +3,11 @@ import path from "node:path";
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
 import { type DocType, findType, readDocTypes } from "../lib/doc-types";
-import { FileNotFoundError } from "../lib/errors";
+import { AgentPlanError, FileNotFoundError } from "../lib/errors";
 import { ensureStoreForNewDoc } from "../lib/first-doc";
 import { stampTimestamps } from "../lib/frontmatter";
 import { readTextIfExists } from "../lib/fs";
-import { execGit, runGit, SKIP_CODE_HOOKS } from "../lib/git";
+import { assertCanCommit, execGit, runGit, SKIP_CODE_HOOKS } from "../lib/git";
 import { withStoreLock } from "../lib/lock";
 import { info, success } from "../lib/output";
 import { findRepoRoot, resolvePlanPath } from "../lib/paths";
@@ -29,25 +29,37 @@ export async function addPlans(files: string[], options: AddOptions = {}): Promi
   const repoRoot = await findRepoRoot(cwd);
   const config = await readConfig(repoRoot);
 
-  const sources: { absolutePath: string; text: string }[] = [];
+  // Everything that can be wrong with the request is checked before the docs
+  // branch is created, so that a mistake doesn't leave an empty one.
+  const sources: { absolutePath: string; planPath: string; text: string }[] = [];
   for (const file of files) {
     const absolutePath = path.resolve(cwd, file);
     const text = await readTextIfExists(absolutePath);
     if (text === null) throw new FileNotFoundError(file);
-    sources.push({ absolutePath, text });
+    const planPath = await resolvePlanPath(repoRoot, absolutePath);
+    if (planPath.split("/").some((part) => part.toLowerCase() === ".git")) {
+      throw new AgentPlanError(`${file} is inside a git directory, which can't be stored as a doc`);
+    }
+    sources.push({ absolutePath, planPath, text });
   }
+  await assertCanCommit(repoRoot);
 
   const typePrefixFrom = (types: DocType[]) =>
     options.type ? `${findType(types, options.type).name}/` : "";
-  const storeDir = await ensureStoreForNewDoc(repoRoot, config, typePrefixFrom);
+  const storeDir = await ensureStoreForNewDoc(
+    repoRoot,
+    config,
+    typePrefixFrom,
+    sources.map(({ absolutePath }) => absolutePath),
+  );
   const typePrefix = typePrefixFrom(await readDocTypes(storeDir));
 
   await assertNoOperationInProgress(storeDir);
 
   const planPaths: string[] = [];
 
-  for (const { absolutePath, text } of sources) {
-    const planPath = typePrefix + (await resolvePlanPath(repoRoot, absolutePath));
+  for (const { planPath: usualPath, text } of sources) {
+    const planPath = typePrefix + usualPath;
     const destPath = path.join(storeDir, planPath);
     const content = stampTimestamps(text);
 

@@ -1,3 +1,4 @@
+import { isatty } from "node:tty";
 import { DEFAULT_CONFIG, type PlanConfig } from "../types";
 import { AgentPlanError } from "./errors";
 import { DOCS_ROOT_SUBJECT, execGit, type GitOptions, runGit } from "./git";
@@ -35,6 +36,17 @@ export function missingRemoteMessage(name: string): string {
     `'git remote add ${name} <url>', or choose again with 'apl init --remote <name>' or 'apl init --local'.`
   );
 }
+
+const FETCH_TIMEOUT_MS = Number(process.env.APL_FETCH_TIMEOUT_MS) || 45_000;
+
+/** For a fetch that holds the store lock while nobody can answer git's questions. */
+export const UNATTENDED_FETCH: GitOptions = { timeoutMs: FETCH_TIMEOUT_MS, noPrompts: true };
+
+/** For a fetch by a command that a person may have typed. APL_FETCH_TIMEOUT_MS overrides the limit. */
+export const COMMAND_FETCH: GitOptions = {
+  timeoutMs: FETCH_TIMEOUT_MS,
+  noPrompts: !isatty(0),
+};
 
 /**
  * Fetches the docs branch. Returns false when the remote doesn't have it yet.
