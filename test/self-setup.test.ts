@@ -378,7 +378,7 @@ describe("session start in a new clone", () => {
       await using author = await createRepoWithOrigin(remote);
       await commitCode(author, "second.txt");
       await git(author.dir, ["push", "origin", "main"]);
-      await apl(author.dir, ["init"]);
+      await apl(author.dir, ["init", "--remote", "origin"]);
       await apl(author.dir, ["new", "handoff", "search", "--title", "Search ranking"]);
       await apl(author.dir, ["sync"]);
       await using temp = await createTempDir();

@@ -57,7 +57,7 @@ A note doesn't change the doc. When a decision changes the design, edit the doc 
 
 ## Publish
 
-This plugin's Stop hook runs `apl sync` at the end of every turn, which commits doc edits, rebases onto teammates' changes, and pushes. Don't run `apl commit` or `apl sync` after each edit. Run `apl sync` yourself only when teammates need to see a doc before the turn ends.
+This plugin's Stop hook runs `apl sync` at the end of every turn, which commits doc edits, and, once docs are shared, rebases onto teammates' changes and pushes. Don't run `apl commit` or `apl sync` after each edit. Run `apl sync` yourself only when teammates need to see a doc before the turn ends.
 
 - If `apl sync` says docs are local to this repo, they are never pushed. Don't tell the user teammates can see a doc.
 - Never run `git` inside `.apl/`, and never `git add` anything under `.apl` in the code repo.
@@ -69,7 +69,7 @@ When stopping partway, or when the user asks for a handoff:
 
 1. `apl new handoff <area>/<slug>` and fill in each section, especially "Next steps" and "Gotchas". Link the plan it continues.
 2. If the plan's status changed, run `apl set <plan> --status <status>`.
-3. Give the user the handoff's path. The Stop hook publishes it.
+3. Give the user the handoff's path. The Stop hook publishes it if docs are shared.
 
 A handoff written as a final summary, with nothing left for anyone to pick up, should be set to `closed` right away. Otherwise it stays `open`, and the session-start hook lists it in every session.
 

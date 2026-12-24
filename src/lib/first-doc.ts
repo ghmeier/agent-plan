@@ -1,11 +1,9 @@
 import type { PlanConfig } from "../types";
 import { BUILTIN_TYPES, type DocType } from "./doc-types";
 import { AgentPlanError } from "./errors";
-import { fileExists } from "./fs";
 import { branchExists, createOrphanBranch, execGit } from "./git";
 import { createStore } from "./new-store";
 import { hint } from "./output";
-import { getConfigPath, getGitCommonDir } from "./paths";
 import {
   COMMAND_FETCH,
   fetchDocsBranch,
@@ -25,7 +23,7 @@ import { ensureStore } from "./worktree";
  * that a mistyped command doesn't leave an empty branch for the next sync to
  * publish. Docs that already lie in `.apl/` are taken in, but anything else
  * there is refused, unless it is one of the `requested` files. The new branch
- * stays in the clone unless `apl init` chose a remote. Callers hold the store
+ * stays in the clone until `apl init --remote`. Callers hold the store
  * lock, and read `config` while they do.
  */
 export async function ensureStoreForNewDoc(
@@ -50,17 +48,14 @@ export async function ensureStoreForNewDoc(
 
   validate(BUILTIN_TYPES);
   await assertOnlyDocsStray(repoRoot, requested, null);
-  const isChosen = await fileExists(getConfigPath(await getGitCommonDir(repoRoot)));
-  const saved = isChosen ? config : { branch, remote: null };
-  const storeDir = await createStore(repoRoot, saved, () => createOrphanBranch(repoRoot, branch), {
+  const createBranch = () => createOrphanBranch(repoRoot, branch);
+  const storeDir = await createStore(repoRoot, { branch, remote: null }, createBranch, {
     requested,
   });
   hint(
-    `Created branch '${branch}' for this repo's first doc. ` +
-      (saved.remote === null
-        ? "Docs stay in this clone, with no backup. If the user wants to share them with everyone " +
-          "who can read the repo, run 'apl init --remote origin' and 'apl sync'."
-        : `The next sync pushes it to '${saved.remote}'.`),
+    `Created branch '${branch}' for this repo's first doc. Docs stay in this clone, with no backup. ` +
+      "If the user wants to share them with everyone who can read the repo, " +
+      "run 'apl init --remote origin' and 'apl sync'.",
   );
   return storeDir;
 }

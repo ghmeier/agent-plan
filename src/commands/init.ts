@@ -1,11 +1,12 @@
 import type { Command } from "commander";
 import { readConfig, writeConfig } from "../lib/config";
 import { AgentPlanError } from "../lib/errors";
+import { fileExists } from "../lib/fs";
 import { branchExists, createOrphanBranch } from "../lib/git";
 import { installAutoCommitHook, removeAutoCommitHook } from "../lib/hooks";
 import { withStoreLock } from "../lib/lock";
 import { info, success, warn } from "../lib/output";
-import { findRepoRoot, getStoreDir } from "../lib/paths";
+import { findRepoRoot, getConfigPath, getGitCommonDir, getStoreDir } from "../lib/paths";
 import {
   createBranchFromRemote,
   missingRemoteMessage,
@@ -40,7 +41,11 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
 
   const existingConfig = await readConfig(repoRoot);
   const branch = options.branch ?? existingConfig.branch ?? DEFAULT_CONFIG.branch;
-  const remote = options.local ? null : (options.remote ?? existingConfig.remote);
+  let remote = options.local ? null : (options.remote ?? existingConfig.remote);
+  const isChosen =
+    options.local ||
+    options.remote !== undefined ||
+    (await fileExists(getConfigPath(await getGitCommonDir(repoRoot))));
 
   const storeDir = await getStoreDir(repoRoot);
   if (branch !== existingConfig.branch) {
@@ -57,7 +62,7 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
 
   if (!alreadyExisted) {
     // First, because a branch without a config syncs with origin.
-    await writeConfig(repoRoot, { branch, remote });
+    await writeConfig(repoRoot, { branch, remote: isChosen ? remote : null });
 
     // Prefer building on an existing remote branch so that teammates who init
     // independently end up with shared history rather than unrelated orphans.
@@ -68,6 +73,7 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
 
     // No remote, or the branch doesn't exist there yet: create a fresh orphan.
     if (!builtFromRemote) {
+      if (!isChosen) remote = null;
       await createOrphanBranch(repoRoot, branch);
     }
   }
@@ -102,7 +108,7 @@ export function registerInit(program: Command): void {
     .command("init")
     .description("Initialize doc storage in the current repository")
     .option("--branch <name>", "Branch name for doc storage (default: apl)")
-    .option("--remote <name>", "Sync docs with this git remote instead of origin")
+    .option("--remote <name>", "Sync docs with this git remote, such as origin")
     .option("--local", "Keep docs in this repo and never fetch or push them")
     .option("--auto-commit", "Install a post-commit hook that auto-commits doc changes")
     .option("--no-auto-commit", "Remove the auto-commit hook if one is installed")

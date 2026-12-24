@@ -184,6 +184,8 @@ const initializedRepoTemplate = (async () => {
   await cp(await emptyRepoTemplate, dir, { recursive: true });
   const result = await apl(dir, ["init"]);
   if (result.exitCode !== 0) throw new Error(`apl init failed: ${result.stderr}`);
+  const config = { branch: "apl", remote: "origin" };
+  await Bun.write(join(dir, ".git", "agent-plan", "config.json"), JSON.stringify(config));
   return dir;
 })();
 
@@ -198,7 +200,7 @@ export function createRepo(): Promise<Repo> {
   return copyTemplate(emptyRepoTemplate);
 }
 
-/** A git repo where `apl init` has already run. */
+/** A git repo where `apl init` has already run, and docs sync with origin once it has one. */
 export async function createInitializedRepo(): Promise<Repo> {
   const repo = await copyTemplate(initializedRepoTemplate);
   // The copied store worktree still points at the template by absolute path.
