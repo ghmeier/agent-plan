@@ -27,6 +27,16 @@ describe("apl init", () => {
     expect((await apl(repo.dir, ["ls", "--short"])).stdout).toBe("plan.md\n");
   });
 
+  test("a plain init that ends up syncing with a remote says so", async () => {
+    await using repo = await createRepo();
+    await using remote = await createRemote();
+    await addOrigin(repo, remote);
+
+    const result = await apl(repo.dir, ["init"]);
+
+    expect(result.stdout).toContain("Docs sync with remote 'origin'");
+  });
+
   test("init from a subdirectory sets up plans at the repo root", async () => {
     await using repo = await createRepo();
     const subdir = join(repo.dir, "src", "nested");

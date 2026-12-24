@@ -1,4 +1,5 @@
 import { DEFAULT_CONFIG } from "../types";
+import { AgentPlanError } from "./errors";
 import { fileExists } from "./fs";
 import { branchExists, execGit, runGit } from "./git";
 import { withStoreLock } from "./lock";
@@ -9,8 +10,7 @@ import {
   didNotAnswer,
   fetchDocsBranch,
   isDocsHistory,
-  SESSION_NETWORK,
-  UNATTENDED_FETCH,
+  sessionNetwork,
   upstreamRef,
 } from "./remote";
 import { assertNoStrayFiles, assertStorePathsFree } from "./stray-files";
@@ -37,13 +37,15 @@ export async function findCloneToSetUp(directory: string): Promise<string | null
  * did. Throws when that fails, or when it would publish files that someone
  * keeps in `.apl/` without having asked.
  */
-export async function setUpFromOrigin(repoRoot: string): Promise<boolean> {
-  return withStoreLock(repoRoot, async () => {
+export async function setUpFromOrigin(repoRoot: string, lockWaitMs: number): Promise<boolean> {
+  const setUp = async () => {
     // Another session may have set the clone up while this one waited.
     if (!(await isNewClone(repoRoot))) return false;
     const found = await fetchedDocs(repoRoot).catch(async (err: Error) => {
-      if (didNotAnswer(err.message)) await remember(repoRoot, REMOTE, "remote-not-answering");
-      throw err;
+      if (!didNotAnswer(err.message)) throw err;
+      await remember(repoRoot, REMOTE, "remote-not-answering");
+      // A command someone types has a longer limit.
+      throw new AgentPlanError(`${err.message}. Run 'apl pull' in ${repoRoot} to finish.`);
     });
     if (!found) {
       await remember(repoRoot, REMOTE, "origin-without-docs");
@@ -55,7 +57,8 @@ export async function setUpFromOrigin(repoRoot: string): Promise<boolean> {
     await execGit(["branch", branch, upstreamRef(REMOTE, DEFAULT_CONFIG)], repoRoot);
     await createStore(repoRoot, DEFAULT_CONFIG);
     return true;
-  });
+  };
+  return withStoreLock(repoRoot, setUp, lockWaitMs);
 }
 
 async function isNewClone(repoRoot: string): Promise<boolean> {
@@ -75,7 +78,7 @@ async function originHasDocs(repoRoot: string): Promise<boolean> {
   const { exitCode, stdout, stderr } = await runGit(
     ["ls-remote", REMOTE, `refs/heads/${DEFAULT_CONFIG.branch}`],
     repoRoot,
-    SESSION_NETWORK,
+    sessionNetwork(),
   );
   if (exitCode !== 0) {
     if (didNotAnswer(stderr)) await remember(repoRoot, REMOTE, "remote-not-answering");
@@ -90,7 +93,7 @@ async function originHasDocs(repoRoot: string): Promise<boolean> {
 /** Fetches origin's docs branch. Returns false when that branch holds something else, such as code. */
 async function fetchedDocs(repoRoot: string): Promise<boolean> {
   return (
-    (await fetchDocsBranch(repoRoot, REMOTE, DEFAULT_CONFIG, UNATTENDED_FETCH)) &&
-    (await isDocsHistory(repoRoot, REMOTE, DEFAULT_CONFIG, UNATTENDED_FETCH))
+    (await fetchDocsBranch(repoRoot, REMOTE, DEFAULT_CONFIG, sessionNetwork())) &&
+    (await isDocsHistory(repoRoot, REMOTE, DEFAULT_CONFIG, sessionNetwork()))
   );
 }

@@ -38,7 +38,10 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
 
   const existingConfig = await readConfig(repoRoot);
   const branch = options.branch ?? existingConfig.branch ?? DEFAULT_CONFIG.branch;
-  const remote = options.local ? null : (options.remote ?? existingConfig.remote);
+  // A first doc that was interrupted leaves a config and no branch: nothing was chosen.
+  const interrupted = existingConfig.notChosen && !(await branchExists(repoRoot, branch));
+  const configured = interrupted ? DEFAULT_CONFIG.remote : existingConfig.remote;
+  const remote = options.local ? null : (options.remote ?? configured);
 
   const storeDir = await getStoreDir(repoRoot);
   if (branch !== existingConfig.branch) {
@@ -87,7 +90,7 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
     info("Docs stay in this repo: sync commits them but never fetches or pushes");
   } else if (state.kind === "missing") {
     warn(missingRemoteMessage(state.name));
-  } else if (options.remote !== undefined) {
+  } else if (state.kind === "ready") {
     info(`Docs sync with remote '${remote}'`);
   }
 }

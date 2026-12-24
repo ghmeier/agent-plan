@@ -413,6 +413,21 @@ describe("asking before apl share and apl init", () => {
     expect(check.exitCode).toBe(0);
   });
 
+  test("a narrower rule of the user's about a command counts as their decision", async () => {
+    await using machine = await machineThatAllowsApl();
+    const settings = `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["${CLAUDE_RULE}", "Bash(apl init --local)", "Bash(apl share:*)"]}}`;
+    const rules = `${CODEX_ALLOW_RULE}prefix_rule(pattern=["apl", "init", "--local"], decision="allow")\nprefix_rule(pattern=["apl", "share"], decision="prompt")\n`;
+    await machine.write(CLAUDE_SETTINGS, settings);
+    await machine.write(CODEX_RULES, rules);
+
+    const result = await setup(machine, "--check");
+    await setup(machine, "--yes");
+
+    expect(result.exitCode).toBe(0);
+    expect(await machine.read(CLAUDE_SETTINGS)).toBe(settings);
+    expect(await machine.read(CODEX_RULES)).toBe(rules);
+  });
+
   test("the user's own rule about one of them is left as it is", async () => {
     await using machine = await machineThatAllowsApl();
     const rules = `${CODEX_ALLOW_RULE}prefix_rule(pattern=["apl", "init"], decision="allow")\n`;

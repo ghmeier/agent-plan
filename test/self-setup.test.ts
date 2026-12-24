@@ -148,7 +148,8 @@ describe("session start in a new clone", () => {
 
       for (const result of results) {
         expect(result).toMatchObject({ exitCode: 0, stderr: "" });
-        expect(result.stdout.replace(SET_UP_LINE, "")).toBe(SESSION_OUTPUT);
+        // A session that finds the lock busy goes on with what is there by then.
+        expect(SESSION_OUTPUT).toStartWith(result.stdout.replace(SET_UP_LINE, ""));
       }
       expect(results.filter(({ stdout }) => stdout.startsWith(SET_UP_LINE))).toHaveLength(1);
       expect(await Bun.file(join(checkout.storeDir, HANDOFF)).exists()).toBe(true);
@@ -382,38 +383,34 @@ describe("session start in a new clone", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
-  test.each([
-    {
-      fetch: "set-up's",
-      hangingCall: 2,
-      output: /^apl could not set itself up .*took longer.*\n$/,
-    },
-    {
-      fetch: "first pull's",
-      hangingCall: 3,
-      output: /^apl set itself up .*\napl could not pull .*took longer.*\nThis repo keeps/,
-    },
-  ])(
-    "the $fetch fetch is given up on when it hangs, and the store lock is released",
-    async ({ hangingCall, output }) => {
+  test(
+    "a set-up whose fetch hangs leaves nothing half done, and apl pull finishes it",
+    async () => {
       await using remote = await createRemote();
       await publishDocs(remote);
       await using repo = await createRepoWithOrigin(remote);
       await using temp = await createTempDir();
       const uploadPack = join(temp.dir, "upload-pack");
       const calls = join(temp.dir, "calls");
+      // The first call answers the check for docs; the second is the fetch.
       await writeScript(
         uploadPack,
-        `echo call >> ${calls}\n[ $(wc -l < ${calls}) -eq ${hangingCall} ] && exec sleep 60\nexec git-upload-pack "$@"`,
+        `echo call >> ${calls}\n[ $(wc -l < ${calls}) -eq 2 ] && exec sleep 60\nexec git-upload-pack "$@"`,
       );
       await git(repo.dir, ["config", "remote.origin.uploadpack", uploadPack]);
 
       const result = await startSession(repo.dir, { APL_FETCH_TIMEOUT_MS: "3000" });
 
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toMatch(output);
-      await forgetNoAnswer(repo);
-      expect((await startSession(repo.dir)).stdout).toEndWith(SESSION_OUTPUT);
+      expect(result.stdout).toContain("took longer than");
+      expect(result.stdout).toContain(`Run 'apl pull' in ${repo.dir} to finish.`);
+      expect(await docsBranch(repo)).toBe("");
+      expect(await Bun.file(join(repo.dir, ".git", "agent-plan", "config.json")).exists()).toBe(
+        false,
+      );
+
+      expect((await apl(repo.dir, ["pull"])).exitCode).toBe(0);
+      expect((await startSession(repo.dir)).stdout).toBe(SESSION_OUTPUT);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );
@@ -440,29 +437,19 @@ describe("session start in a new clone", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
-  test(
-    "a session that waited for the store lock leaves the set-up another one finished",
-    async () => {
+  test.each([{ setUp: true }, { setUp: false }])(
+    "a session doesn't wait for a busy store lock, set up: $setUp",
+    async ({ setUp }) => {
       await using remote = await createRemote();
       await publishDocs(remote);
       await using repo = await createRepoWithOrigin(remote);
-      await using temp = await createTempDir();
-      const uploadPack = join(temp.dir, "upload-pack");
-      const asked = join(temp.dir, "asked");
-      await writeScript(uploadPack, `echo asked >> ${asked}\nexec git-upload-pack "$@"`);
-      await git(repo.dir, ["config", "remote.origin.uploadpack", uploadPack]);
+      if (setUp) await startSession(repo.dir);
       const release = await holdStoreLock(repo);
 
-      const waiting = startSession(repo.dir);
-      await waitForContent(asked);
-      // As a child of the lock's holder, this init doesn't wait for it.
-      const init = await apl(repo.dir, ["init"], {
-        env: { APL_LOCK_HOLDER: String(process.pid) },
-      });
-      await release();
+      const result = await startSession(repo.dir);
 
-      expect(init.exitCode).toBe(0);
-      expect(await waiting).toEqual({ ...NOTHING, stdout: SESSION_OUTPUT });
+      await release();
+      expect(result).toEqual({ ...NOTHING, stdout: setUp ? SESSION_OUTPUT : "" });
     },
     REMOTE_TEST_TIMEOUT_MS,
   );
@@ -675,9 +662,36 @@ describe("a session in the folder above several clones", () => {
       const result = await startSession(folder.dir);
 
       expect(result.stdout.split(SET_UP_LINE)).toHaveLength(3);
-      // The check, the set-up, and the first pull.
+      // The check and the set-up.
       const used = (await Bun.file(log).text()).trim().split("\n");
-      expect(used.sort()).toEqual(["one", "one", "one", "two", "two", "two"]);
+      expect(used.sort()).toEqual(["one", "one", "two", "two"]);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "clones with docs are pulled at the same time, and printed in order",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      const names = ["a", "b", "c"];
+      await using folder = await createFolder(remote, names);
+      await startSession(folder.dir);
+      await using temp = await createTempDir();
+      const uploadPack = join(temp.dir, "upload-pack");
+      const calls = join(temp.dir, "calls");
+      // Answers nobody until every clone is asking.
+      await writeScript(
+        uploadPack,
+        `echo call >> ${calls}\nwhile [ $(wc -l < ${calls}) -lt ${names.length} ]; do sleep 0.05; done\nexec git-upload-pack "$@"`,
+      );
+      for (const name of names) {
+        await git(join(folder.dir, name), ["config", "remote.origin.uploadpack", uploadPack]);
+      }
+
+      const result = await startSession(folder.dir, { APL_FETCH_TIMEOUT_MS: "4000" });
+
+      expect(result.stdout).toBe(names.map((name) => `In ${name}/:\n${SESSION_OUTPUT}`).join(""));
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

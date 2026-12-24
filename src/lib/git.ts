@@ -92,7 +92,11 @@ export async function runGit(
 
   const exitCode = await endAfter(proc, closed, timeoutMs, detached);
   if (exitCode === null) {
-    return { exitCode: 1, stdout, stderr: `git ${args[0]} took longer than ${timeoutMs / 1000}s` };
+    return {
+      exitCode: 1,
+      stdout,
+      stderr: `git ${args[0]} took longer than ${Math.round(timeoutMs / 100) / 10}s`,
+    };
   }
   return { exitCode, stdout, stderr };
 }

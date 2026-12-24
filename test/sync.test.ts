@@ -9,6 +9,7 @@ import {
   createRemote,
   createRepo,
   createSecondaryCheckout,
+  createSilentOrigin,
   createTempDir,
   git,
   planLogMessages,
@@ -464,6 +465,28 @@ describe("a stop hook whose remote doesn't answer", () => {
 
       expect(result.exitCode).toBe(2);
       expect(result.stderr).toContain(`git ${step} took longer than 2s`);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});
+
+describe("a stop hook and session starts", () => {
+  test(
+    "an origin that didn't answer the stop hook is skipped at session start, not by the next stop",
+    async () => {
+      await using repo = await createInitializedRepo();
+      using origin = createSilentOrigin();
+      await git(repo.dir, ["remote", "add", "origin", origin.url]);
+      await Bun.write(join(repo.storeDir, "draft.md"), "# Draft\n");
+      const env = { APL_FETCH_TIMEOUT_MS: "1000" };
+
+      await apl(repo.dir, ["hook", "stop"], { env });
+      await apl(repo.dir, ["hook", "session-start"], { env });
+
+      expect(origin.connections()).toBe(1);
+      await Bun.write(join(repo.storeDir, "more.md"), "# More\n");
+      await apl(repo.dir, ["hook", "stop"], { env });
+      expect(origin.connections()).toBe(2);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

@@ -41,13 +41,14 @@ export const ASKED_COMMANDS = ["share", "init"];
 const CLAUDE_RULE = "Bash(apl:*)";
 const CLAUDE_RULES_FOR_APL = ["Bash", "Bash(*)", "Bash(apl *)", CLAUDE_RULE];
 const claudeAskRule = (command: string) => `Bash(apl ${command}:*)`;
-const claudeRulesFor = (command: string) => [claudeAskRule(command), `Bash(apl ${command} *)`];
+/** Any rule of the user's about the command, narrower ones too, is their decision about it. */
+const claudeRuleFor = (command: string) => new RegExp(`^Bash\\(apl ${command}[ :)]`);
 const CODEX_RULE = 'prefix_rule(pattern=["apl"], decision="allow")';
 const codexAskRule = (command: string) =>
   `prefix_rule(pattern=["apl", "${command}"], decision="prompt")`;
 const codexRuleFor = (command: string) =>
   new RegExp(
-    `^\\s*prefix_rule\\(\\s*pattern\\s*=\\s*\\[\\s*"apl"\\s*,\\s*"${command}"\\s*,?\\s*\\]`,
+    `^\\s*prefix_rule\\(\\s*pattern\\s*=\\s*\\[\\s*"apl"\\s*,\\s*"${command}"\\s*[,\\]]`,
     "m",
   );
 const CODEX_RULES_FOR_APL =
@@ -131,16 +132,17 @@ async function readClaudeState(): Promise<AgentState> {
   const [deny, ask, allow] = ["deny", "ask", "allow"].map((list) =>
     arrayAt(file, permissions, list),
   ) as [unknown[], unknown[], unknown[]];
-  const includesAny = (list: unknown[], rules: string[]) =>
-    list.some((rule) => rules.includes(rule as string));
-  const covers = (list: unknown[]) => includesAny(list, CLAUDE_RULES_FOR_APL);
+  const covers = (list: unknown[]) =>
+    list.some((rule) => CLAUDE_RULES_FOR_APL.includes(rule as string));
+  const rules = [...deny, ...ask, ...allow];
 
   const enabled = plugins[PLUGIN];
   return {
     plugin: enabled === undefined ? "missing" : enabled === false ? "off" : "on",
     permission: covers(deny) || covers(ask) ? "refused" : covers(allow) ? "allowed" : "missing",
     unasked: ASKED_COMMANDS.filter(
-      (command) => !includesAny([...deny, ...ask, ...allow], claudeRulesFor(command)),
+      (command) =>
+        !rules.some((rule) => typeof rule === "string" && claudeRuleFor(command).test(rule)),
     ),
   };
 }

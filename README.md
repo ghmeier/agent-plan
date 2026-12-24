@@ -39,7 +39,9 @@ In a script, such as a cloud environment's setup script, run `apl setup --yes`. 
 ## Set up a repository
 
 There's nothing to do. The first doc you or an agent creates starts the `apl` branch, which stays in your clone, with no
-backup, until you share it. Everyone who can read the repository can then read the docs:
+backup, until you share it. Everyone who can read the repository can then read the docs and their history, including
+earlier versions and deleted docs. Until then they are on an ordinary local branch, so `git push --all` publishes them
+too. To share them:
 
 ```bash
 apl share                 # sync docs with origin from now on

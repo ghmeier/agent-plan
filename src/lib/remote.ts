@@ -42,11 +42,18 @@ const FETCH_TIMEOUT_MS = Number(process.env.APL_FETCH_TIMEOUT_MS) || 45_000;
 /** For a fetch or push that holds the store lock while nobody can answer git's questions. */
 export const UNATTENDED_FETCH: GitOptions = { timeoutMs: FETCH_TIMEOUT_MS, noPrompts: true };
 
-/** For the network at session start, which the session waits for. */
-export const SESSION_NETWORK: GitOptions = {
-  timeoutMs: Math.min(5_000, FETCH_TIMEOUT_MS),
-  noPrompts: true,
-};
+const SESSION_BUDGET_MS = Math.min(5_000, FETCH_TIMEOUT_MS);
+
+let sessionDeadline: number | undefined;
+
+/**
+ * For the network at session start, which the session waits for. Every call
+ * gets what is left of one limit, which starts with the first call.
+ */
+export function sessionNetwork(): GitOptions {
+  sessionDeadline ??= Date.now() + SESSION_BUDGET_MS;
+  return { timeoutMs: Math.max(1, sessionDeadline - Date.now()), noPrompts: true };
+}
 
 const NO_ANSWER =
   /took longer than|Could not resolve (?:host|hostname|proxy)|Failed to connect|Couldn't connect|unable to connect to |unable to look up |(?:Connection|Operation|Resolving) timed out|Connection (?:refused|reset)|Network is unreachable|No route to host|Empty reply from server|kex_exchange_identification/;

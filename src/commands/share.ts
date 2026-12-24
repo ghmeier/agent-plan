@@ -37,7 +37,7 @@ export async function shareDocs(remote: string): Promise<void> {
 
     await commitPlans({ quiet: true });
     const before = await execGit(["rev-parse", "HEAD"], storeDir);
-    const files = await execGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], storeDir);
+    const { files, deleted } = await listPublished(storeDir);
     try {
       // Docs rebased onto a branch of code would be pushed to it.
       if (
@@ -52,20 +52,37 @@ export async function shareDocs(remote: string): Promise<void> {
       });
     } catch (err) {
       // Takes a teammate's docs out again when they arrived but the push failed.
-      await runGit(["reset", "-q", "--keep", before], storeDir);
+      const reset = await runGit(["reset", "-q", "--keep", before], storeDir);
       const message = err instanceof Error ? err.message : String(err);
-      throw new AgentPlanError(`Docs were not shared. ${withoutCredentials(message)}`);
+      const left =
+        reset.exitCode === 0
+          ? ""
+          : `\nThe docs that teammates shared, which arrived before this failed, are still in this clone, unshared.`;
+      throw new AgentPlanError(`Docs were not shared. ${withoutCredentials(message)}${left}`);
     }
     await writeConfig(repoRoot, shared);
 
-    const paths = files.split("\0").filter(Boolean);
-    if (paths.length === 0) {
+    if (files.length === 0 && deleted.length === 0) {
       success(`Sharing docs with ${remote}, on branch '${shared.branch}'. There are none yet.`);
       return;
     }
     success(`Shared these docs with ${remote}, on branch '${shared.branch}':`);
-    for (const file of paths) console.log(`  ${file}`);
+    for (const file of files) console.log(`  ${file}`);
+    for (const file of deleted) console.log(`  ${file} (deleted, still in the history)`);
   });
+}
+
+/** The files on the docs branch, and those that are only left in its history, which a push sends too. */
+async function listPublished(storeDir: string): Promise<{ files: string[]; deleted: string[] }> {
+  const list = async (args: string[]) =>
+    (await execGit(args, storeDir))
+      .split("\0")
+      .map((path) => path.trim())
+      .filter(Boolean);
+  const files = await list(["ls-tree", "-r", "-z", "--name-only", "HEAD"]);
+  const ever = await list(["log", "-z", "--format=", "--name-only", "--no-renames", "HEAD"]);
+  const deleted = [...new Set(ever)].filter((path) => !files.includes(path)).sort();
+  return { files, deleted };
 }
 
 export function registerShare(program: Command): void {
@@ -75,8 +92,9 @@ export function registerShare(program: Command): void {
     .option("--remote <name>", "Git remote to share them with", "origin")
     .addHelpText(
       "after",
-      "\nEveryone who can read the remote can then read the docs. Until you share them,\n" +
-        "the docs of a repository that had none stay in this clone, with no backup.",
+      "\nEveryone who can read the remote can then read the docs and their history, including\n" +
+        "earlier versions and deleted docs. Until you share them, the docs of a repository\n" +
+        "that had none stay in this clone, with no backup.",
     )
     .action(async (options: { remote: string }) => {
       await shareDocs(options.remote);

@@ -1,4 +1,6 @@
-import type { PlanConfig } from "../types";
+import { rm } from "node:fs/promises";
+import { DEFAULT_CONFIG, type PlanConfig } from "../types";
+import { writeConfig } from "./config";
 import { BUILTIN_TYPES, type DocType } from "./doc-types";
 import { AgentPlanError } from "./errors";
 import { fileExists } from "./fs";
@@ -37,24 +39,37 @@ export async function ensureStoreForNewDoc(
   const { branch } = config;
   if (await branchExists(repoRoot, branch)) return ensureStore(repoRoot, config, { requested });
 
-  const remote = await remoteState(repoRoot, config);
+  const configPath = getConfigPath(await getGitCommonDir(repoRoot));
+  const hadConfig = await fileExists(configPath);
+  // Docs that an earlier, interrupted run kept local weren't anyone's choice.
+  const chosen = hadConfig && !config.notChosen;
+  const asked = config.notChosen ? { branch, remote: DEFAULT_CONFIG.remote } : config;
+  const remote = await remoteState(repoRoot, asked);
   if (remote.kind === "missing") throw new AgentPlanError(missingRemoteMessage(remote.name));
   await assertStorePathsFree(repoRoot);
 
-  if (remote.kind === "ready" && (await remoteHasDocs(repoRoot, remote.name, config))) {
-    const upstream = upstreamRef(remote.name, config);
+  if (remote.kind === "ready" && (await remoteHasDocs(repoRoot, remote.name, asked))) {
+    const upstream = upstreamRef(remote.name, asked);
     await assertOnlyDocsStray(repoRoot, requested, upstream);
     await execGit(["branch", branch, upstream], repoRoot);
-    return createStore(repoRoot, config, { requested });
+    return createStore(repoRoot, asked, { requested });
   }
 
   validate(BUILTIN_TYPES);
-  await assertOnlyDocsStray(repoRoot, requested, null);
-  const chosen = await fileExists(getConfigPath(await getGitCommonDir(repoRoot)));
-  await createOrphanBranch(repoRoot, branch);
-  const storeDir = await createStore(repoRoot, chosen ? config : { branch, remote: null }, {
-    requested,
-  });
+  const staysLocal = !chosen || config.remote === null;
+  await assertOnlyDocsStray(repoRoot, requested, null, { staysLocal });
+  const saved = chosen ? config : { branch, remote: null, notChosen: true };
+  // Before the branch exists: a branch without a config syncs with origin.
+  await writeConfig(repoRoot, saved);
+  let storeDir: string;
+  try {
+    await createOrphanBranch(repoRoot, branch);
+    storeDir = await createStore(repoRoot, saved, { requested });
+  } catch (err) {
+    if (!hadConfig && !(await branchExists(repoRoot, branch)))
+      await rm(configPath, { force: true });
+    throw err;
+  }
   const whereTheyGo =
     chosen && remote.kind === "ready"
       ? `The next sync pushes it to '${remote.name}'.`
@@ -73,7 +88,7 @@ async function unsharedNote(repoRoot: string): Promise<string> {
   const command = remotes.includes("origin") ? "apl share" : `apl share --remote ${first}`;
   return (
     `Docs stay in this clone, with no backup, until they are shared with '${command}'. ` +
-    "Ask the user now whether to share them with everyone who can read the repository."
+    "Ask the user now whether to share them, history included, with everyone who can read the repository."
   );
 }
 

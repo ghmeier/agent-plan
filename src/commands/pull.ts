@@ -21,10 +21,10 @@ import { skipMessage } from "./sync";
  * edits are committed locally first, because rebasing needs a clean store.
  */
 export async function pullDocs(
-  options: { quiet?: boolean; fetch?: GitOptions } = {},
+  options: { cwd?: string; quiet?: boolean; fetch?: GitOptions; lockWaitMs?: number } = {},
 ): Promise<void> {
-  const repoRoot = await findRepoRoot();
-  await withStoreLock(repoRoot, async () => {
+  const repoRoot = await findRepoRoot(options.cwd);
+  const pull = async () => {
     const config = await readConfig(repoRoot);
 
     // Sets up the store first, which in a fresh clone fetches the docs branch.
@@ -37,7 +37,7 @@ export async function pullDocs(
       return;
     }
     const remote = state.name;
-    await commitPlans({ quiet: true });
+    await commitPlans({ cwd: repoRoot, quiet: true });
 
     const before = await execGit(["rev-parse", "HEAD"], storeDir);
     if (await fetchDocsBranch(repoRoot, remote, config, options.fetch)) {
@@ -51,7 +51,8 @@ export async function pullDocs(
     } else {
       success(`Pulled doc changes from ${remote}`);
     }
-  });
+  };
+  await withStoreLock(repoRoot, pull, options.lockWaitMs);
 }
 
 export function registerPull(program: Command): void {

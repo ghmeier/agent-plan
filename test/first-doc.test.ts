@@ -210,8 +210,11 @@ describe("the first doc of a repo that was never set up", () => {
 
         expect(refused.exitCode).toBe(1);
         expect(refused.stderr).toContain(
-          `${dir} has files that are not docs, and the next sync would publish them: ` +
-            ".env, .secret/a.md, keys/id_rsa. ",
+          originHasDocs
+            ? `${dir} has files that are not docs, and the next sync would publish them: ` +
+                ".env, .secret/a.md, keys/id_rsa. "
+            : `${dir} has files that are not docs: .env, .secret/a.md, keys/id_rsa. ` +
+                "Move them somewhere else, or run 'apl init --local' in ",
         );
         expect(await localBranch(repo.dir)).toBe("");
         for (const file of [".env", "keys", ".secret"]) {
@@ -232,7 +235,8 @@ describe("the first doc of a repo that was never set up", () => {
     const refused = await apl(repo.dir, ["add", ".apl/data.json"]);
 
     expect(refused.exitCode).toBe(1);
-    expect(refused.stderr).toContain("would publish them: .env. ");
+    expect(refused.stderr).toContain("has files that are not docs: .env. ");
+    expect(refused.stderr).not.toContain("next sync");
     await rm(join(repo.storeDir, ".env"));
     expect((await apl(repo.dir, ["add", ".apl/data.json"])).exitCode).toBe(0);
     expect(await git(repo.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe("data.json");
@@ -273,6 +277,7 @@ describe("the first doc of a repo that was never set up", () => {
     expect(await Bun.file(join(repo.dir, ".git", "agent-plan", "config.json")).json()).toEqual({
       branch: "apl",
       remote: null,
+      notChosen: true,
     });
   });
 
@@ -343,7 +348,7 @@ describe("the first doc of a repo that was never set up", () => {
 });
 
 describe("sharing docs that started in this clone", () => {
-  function savedConfig(dir: string): Promise<{ remote: string | null }> {
+  function savedConfig(dir: string): Promise<{ branch: string; remote: string | null }> {
     return Bun.file(join(dir, ".git", "agent-plan", "config.json")).json();
   }
 
@@ -444,6 +449,110 @@ describe("sharing docs that started in this clone", () => {
       expect(result.stderr).toContain("then 'apl share' again");
       expect(await savedConfig(repo.dir)).toMatchObject({ remote: null });
       expect(await Bun.file(join(repo.storeDir, "plan", "search.md")).text()).toStartWith("# Mine");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "docs aren't shared onto a branch of code that is also named apl",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createRepo();
+      await apl(repo.dir, ["new", "plan", "billing"]);
+      await addOrigin(repo, remote);
+      await git(repo.dir, ["push", "origin", "main:refs/heads/apl"]);
+      const code = await git(remote.dir, ["rev-parse", "apl"]);
+
+      const result = await apl(repo.dir, ["share"]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("wasn't created by apl");
+      expect(await git(remote.dir, ["rev-parse", "apl"])).toBe(code);
+      expect(await savedConfig(repo.dir)).toMatchObject({ remote: null });
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "apl share --remote shares with that remote, and names docs that are only in the history",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createRepo();
+      await git(repo.dir, ["remote", "add", "mine", remote.dir]);
+      await apl(repo.dir, ["new", "plan", "old"]);
+      await apl(repo.dir, ["commit"]);
+      await rm(join(repo.storeDir, "plan", "old.md"));
+      await apl(repo.dir, ["new", "plan", "billing"]);
+
+      const result = await apl(repo.dir, ["share", "--remote", "mine"]);
+
+      expect(result.stdout).toBe(
+        "✓ Shared these docs with mine, on branch 'apl':\n  plan/billing.md\n" +
+          "  plan/old.md (deleted, still in the history)\n",
+      );
+      expect(await savedConfig(repo.dir)).toEqual({ branch: "apl", remote: "mine" });
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "it says when a teammate's docs can't be taken out again after a failed share",
+    async () => {
+      await using remote = await createRemote();
+      await publishFromTeammate(remote);
+      await using repo = await createRepo();
+      await apl(repo.dir, ["new", "plan", "billing"]);
+      await addOrigin(repo, remote);
+      // An edit to the teammate's doc while the push runs, which a reset would lose.
+      const doc = join(repo.storeDir, "plan", "search.md");
+      await writeScript(join(remote.dir, "hooks", "pre-receive"), `echo edit >> ${doc}\nexit 1`);
+
+      const result = await apl(repo.dir, ["share"]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("are still in this clone, unshared");
+      expect(await Bun.file(doc).text()).toContain("edit");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test.each([
+    { step: "update-ref", originHasDocs: false },
+    { step: "commit-tree", originHasDocs: false },
+    { step: "commit-tree", originHasDocs: true },
+  ])(
+    "a first doc killed at git $step leaves nothing that syncs by itself: $originHasDocs",
+    async ({ step, originHasDocs }) => {
+      await using remote = await createRemote();
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+      await using temp = await createTempDir();
+      await writeScript(
+        join(temp.dir, "git"),
+        `if [ "$1" = ${step} ]; then ${Bun.which("git")} "$@"; kill -9 $PPID; fi\n` +
+          `exec ${Bun.which("git")} "$@"`,
+      );
+      const killed = await apl(repo.dir, ["new", "plan", "billing"], {
+        env: { PATH: `${temp.dir}:${process.env.PATH}` },
+      });
+      if (originHasDocs) await publishFromTeammate(remote);
+
+      const retried = await apl(repo.dir, ["new", "plan", "retried"]);
+      await apl(repo.dir, ["hook", "stop"]);
+
+      expect(killed.exitCode).not.toBe(0);
+      expect(retried.exitCode).toBe(0);
+      if (originHasDocs) {
+        expect(await savedConfig(repo.dir)).toEqual({ branch: "apl", remote: "origin" });
+        expect(await git(remote.dir, ["ls-tree", "-r", "--name-only", "apl"])).toContain(
+          "plan/retried.md",
+        );
+      } else {
+        expect(await savedConfig(repo.dir)).toMatchObject({ remote: null });
+        expect(await git(remote.dir, ["branch", "--list"])).toBe("");
+        // Where the branch was already there, the note was for the killed run.
+        if (step === "commit-tree") expect(retried.stderr).toContain("Ask the user now");
+      }
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

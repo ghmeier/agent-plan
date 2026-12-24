@@ -62,6 +62,7 @@ export async function assertOnlyDocsIn(
   directory: string,
   requested: string[],
   docsRef: string | null,
+  { staysLocal = false } = {},
 ): Promise<void> {
   const requestedPaths = await Promise.all(requested.map(realpathSafe));
   const others: string[] = [];
@@ -79,10 +80,15 @@ export async function assertOnlyDocsIn(
 
   const named = others.sort().slice(0, MAX_NAMED_FILES).join(", ");
   const hidden = others.length - MAX_NAMED_FILES;
+  const files = `${named}${hidden > 0 ? ` and ${hidden} more` : ""}`;
+  const checkout = path.dirname(directory);
   throw new AgentPlanError(
-    `${directory} has files that are not docs, and the next sync would publish them: ` +
-      `${named}${hidden > 0 ? ` and ${hidden} more` : ""}. Move them somewhere else, ` +
-      `or run 'apl init' in ${path.dirname(directory)} to store them with the docs.`,
+    staysLocal
+      ? `${directory} has files that are not docs: ${files}. Move them somewhere else, or run ` +
+          `'apl init --local' in ${checkout} to keep them with the docs in this clone.`
+      : `${directory} has files that are not docs, and the next sync would publish them: ` +
+          `${files}. Move them somewhere else, or run 'apl init' in ${checkout} to store them ` +
+          "with the docs.",
   );
 }
 
@@ -95,10 +101,11 @@ export async function assertOnlyDocsStray(
   repoRoot: string,
   requested: string[],
   upstream: string | null,
+  options: { staysLocal?: boolean } = {},
 ): Promise<void> {
   const [storeDir = ""] = await neededPaths(repoRoot);
   for (const directory of await strayDirectories(repoRoot)) {
-    await assertOnlyDocsIn(repoRoot, directory, requested, upstream);
+    await assertOnlyDocsIn(repoRoot, directory, requested, upstream, options);
     const files = await listFilesRecursive(directory);
     await assertNoConflicts(directory, files, async (file) => {
       if (upstream !== null) {
