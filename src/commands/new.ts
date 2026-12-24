@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
 import {
+  type DocType,
   findType,
   readDocTypes,
   renderTemplate,
@@ -10,11 +11,12 @@ import {
   yamlFlowList,
 } from "../lib/doc-types";
 import { AgentPlanError, FileExistsError } from "../lib/errors";
+import { ensureStoreForNewDoc } from "../lib/first-doc";
 import { setFrontmatterFields, stampTimestamps, today } from "../lib/frontmatter";
 import { fileExists } from "../lib/fs";
 import { runGit } from "../lib/git";
+import { withStoreLock } from "../lib/lock";
 import { findRepoRoot, getStoreLink } from "../lib/paths";
-import { ensureStore } from "../lib/worktree";
 
 export interface NewOptions {
   title?: string;
@@ -66,11 +68,15 @@ async function currentBranch(repoRoot: string): Promise<string> {
  */
 export async function newDoc(typeName: string, name: string, options: NewOptions): Promise<void> {
   const repoRoot = await findRepoRoot();
-  const config = await readConfig(repoRoot);
-  const storeDir = await ensureStore(repoRoot, config);
-  const type = findType(await readDocTypes(storeDir), typeName);
-
-  const docPath = `${type.name}/${normalizeDocName(name, type.name)}`;
+  const resolveDoc = (types: DocType[]) => {
+    const type = findType(types, typeName);
+    return { type, docPath: `${type.name}/${normalizeDocName(name, type.name)}` };
+  };
+  const storeDir = await withStoreLock(repoRoot, async () =>
+    // Read under the lock: the `apl init` that held it may have changed it.
+    ensureStoreForNewDoc(repoRoot, await readConfig(repoRoot), resolveDoc),
+  );
+  const { type, docPath } = resolveDoc(await readDocTypes(storeDir));
   const destPath = path.join(storeDir, docPath);
   if (await fileExists(destPath)) {
     throw new FileExistsError(docPath);

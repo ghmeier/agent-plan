@@ -1,6 +1,7 @@
+import { isatty } from "node:tty";
 import { DEFAULT_CONFIG, type PlanConfig } from "../types";
-import { SyncError } from "./errors";
-import { runGit } from "./git";
+import { AgentPlanError, SyncError } from "./errors";
+import { DOCS_ROOT_SUBJECT, execGit, FINDER_FILE, type GitOptions, runGit } from "./git";
 
 export function upstreamRef(remote: string, config: PlanConfig): string {
   return `${remote}/${config.branch}`;
@@ -36,20 +37,85 @@ export function missingRemoteMessage(name: string): string {
   );
 }
 
+const FETCH_TIMEOUT_MS = Number(process.env.APL_FETCH_TIMEOUT_MS) || 45_000;
+
+/** For a fetch that holds the store lock while nobody can answer git's questions. */
+export const UNATTENDED_FETCH: GitOptions = { timeoutMs: FETCH_TIMEOUT_MS, noPrompts: true };
+
+/** For a fetch by a command that a person may have typed. APL_FETCH_TIMEOUT_MS overrides the limit. */
+export const COMMAND_FETCH: GitOptions = {
+  timeoutMs: FETCH_TIMEOUT_MS,
+  noPrompts: !isatty(0),
+};
+
 /**
  * Fetches the docs branch. Returns false when the remote doesn't have it yet.
  * Runs from the checkout rather than the store so that relative remote URLs
  * (like ../remote.git) resolve against the checkout, as they do for git itself.
+ * The refspec is spelled out because a clone made with --single-branch or
+ * --depth has none for the docs branch, and would leave `<remote>/<branch>` unset.
  */
 export async function fetchDocsBranch(
   repoRoot: string,
   remote: string,
   config: PlanConfig,
+  options: GitOptions = {},
 ): Promise<boolean> {
-  const fetch = await runGit(["fetch", remote, config.branch], repoRoot);
+  const fetch = await runGit(["fetch", remote, docsRefspec(remote, config)], repoRoot, options);
   if (fetch.exitCode === 0) return true;
   if (fetch.stderr.includes("couldn't find remote ref")) return false;
   throw new SyncError(`fetch failed: ${fetch.stderr.trim()}`, "fetch failed");
+}
+
+function docsRefspec(remote: string, config: PlanConfig): string {
+  return `+refs/heads/${config.branch}:refs/remotes/${upstreamRef(remote, config)}`;
+}
+
+/**
+ * Whether the fetched docs branch grew from one apl made, rather than being
+ * code under the same name. A clone made with --depth can have the branch
+ * without its first commit, so there the rest of its history is fetched
+ * before answering no.
+ */
+export async function isDocsHistory(
+  repoRoot: string,
+  remote: string,
+  config: PlanConfig,
+  options: GitOptions = {},
+): Promise<boolean> {
+  const upstream = upstreamRef(remote, config);
+  if (await startsWithDocsRoot(repoRoot, upstream)) return true;
+  if ((await execGit(["rev-parse", "--is-shallow-repository"], repoRoot)) !== "true") return false;
+
+  const deepen = await runGit(
+    ["fetch", `--depth=${WHOLE_HISTORY_DEPTH}`, remote, docsRefspec(remote, config)],
+    repoRoot,
+    options,
+  );
+  if (deepen.exitCode !== 0) throw new AgentPlanError(`fetch failed: ${deepen.stderr.trim()}`);
+  return startsWithDocsRoot(repoRoot, upstream);
+}
+
+/**
+ * More commits than any docs branch has. Not --unshallow, nor the 2147483647 it
+ * stands for: git then fetches the full history of the code as well.
+ */
+const WHOLE_HISTORY_DEPTH = 1_000_000;
+
+async function startsWithDocsRoot(repoRoot: string, ref: string): Promise<boolean> {
+  const roots = await execGit(["log", "--max-parents=0", "--format=%s", ref], repoRoot);
+  return roots.split("\n").includes(DOCS_ROOT_SUBJECT);
+}
+
+/** Creates the local docs branch from the remote's. Returns false when the remote has none. */
+export async function createBranchFromRemote(
+  repoRoot: string,
+  remote: string,
+  config: PlanConfig,
+): Promise<boolean> {
+  if (!(await fetchDocsBranch(repoRoot, remote, config))) return false;
+  await execGit(["branch", config.branch, upstreamRef(remote, config)], repoRoot);
+  return true;
 }
 
 /**
@@ -59,6 +125,10 @@ export async function fetchDocsBranch(
  * conflicting files and the steps to resolve them by hand.
  */
 export async function rebaseOntoRemote(storeDir: string, upstream: string): Promise<void> {
+  // Git won't overwrite an untracked file, and a teammate may have published
+  // one of these. The Finder writes it again.
+  await runGit(["clean", "-fxq", "--", `:(glob)**/${FINDER_FILE}`], storeDir);
+
   const rebase = await runGit(["rebase", upstream], storeDir);
   if (rebase.exitCode === 0) return;
 

@@ -4,19 +4,26 @@ import {
   lstat,
   mkdir,
   mkdtemp,
-  readdir,
   readFile,
   rename,
   rm,
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
-import type { PlanConfig } from "../types";
+import { type PlanConfig, STORE_LINK_NAME } from "../types";
 import { AgentPlanError, NotInitializedError, StorePathOccupiedError } from "./errors";
-import { readText, readTextIfExists } from "./fs";
+import { readTextIfExists } from "./fs";
 import { branchExists, execGit, runGit } from "./git";
 import { warn } from "./output";
-import { getGitCommonDir, getStoreDir, getStoreLink, realpathSafe, STORE_LINK_NAME } from "./paths";
+import { getGitCommonDir, getStoreDir, getStoreLink, listWorktrees, realpathSafe } from "./paths";
+import { fetchDocsBranch, upstreamRef } from "./remote";
+import {
+  assertNoConflicts,
+  assertOnlyDocsIn,
+  assertOnlyDocsStray,
+  assertStorePathsFree,
+  listFilesRecursive,
+} from "./stray-files";
 
 async function lstatSafe(p: string): Promise<Awaited<ReturnType<typeof lstat>> | null> {
   try {
@@ -28,25 +35,6 @@ async function lstatSafe(p: string): Promise<Awaited<ReturnType<typeof lstat>> |
 
 async function pathExists(p: string): Promise<boolean> {
   return (await lstatSafe(p)) !== null;
-}
-
-interface WorktreeEntry {
-  path: string;
-  branch?: string;
-}
-
-async function listWorktrees(repoRoot: string): Promise<WorktreeEntry[]> {
-  const output = await execGit(["worktree", "list", "--porcelain"], repoRoot);
-  const entries: WorktreeEntry[] = [];
-  for (const line of output.split("\n")) {
-    if (line.startsWith("worktree ")) {
-      entries.push({ path: line.slice("worktree ".length) });
-    } else if (line.startsWith("branch refs/heads/")) {
-      const current = entries.at(-1);
-      if (current) current.branch = line.slice("branch refs/heads/".length);
-    }
-  }
-  return entries;
 }
 
 /** Adds `.apl` to `<git-common-dir>/info/exclude` if not already present.
@@ -68,21 +56,28 @@ async function ensureInfoExclude(gitCommonDir: string): Promise<void> {
   await appendFile(excludePath, `${suffix}${STORE_LINK_NAME}\n`);
 }
 
+export interface StoreOptions {
+  /** For `apl init`, which has created the branch, and takes in every file it finds in `.apl/`. */
+  isInit?: boolean;
+  /** Files in `.apl/` that the user asked to store, and that needn't be docs. */
+  requested?: string[];
+}
+
 /** Checks out the docs branch at the store path, fetching it from the remote if needed. */
 async function addStoreWorktree(
   repoRoot: string,
   storeDir: string,
   config: PlanConfig,
-  isInit: boolean,
+  options: StoreOptions,
 ): Promise<void> {
-  if (!isInit && !(await branchExists(repoRoot, config.branch))) {
+  if (!options.isInit && !(await branchExists(repoRoot, config.branch))) {
     if (config.remote === null) throw new NotInitializedError();
-    try {
-      await execGit(["fetch", config.remote, config.branch], repoRoot);
-      await execGit(["branch", config.branch, `${config.remote}/${config.branch}`], repoRoot);
-    } catch {
-      throw new NotInitializedError();
-    }
+    const found = await fetchDocsBranch(repoRoot, config.remote, config).catch(() => false);
+    if (!found) throw new NotInitializedError();
+    const upstream = upstreamRef(config.remote, config);
+    await assertStorePathsFree(repoRoot);
+    await assertOnlyDocsStray(repoRoot, [], upstream);
+    await execGit(["branch", config.branch, upstream], repoRoot);
   }
 
   // Drops registrations whose directories were deleted, so a store removed
@@ -102,6 +97,9 @@ async function addStoreWorktree(
     // A link here points at some other store. Only the link itself is removed.
     await rm(storeDir);
   } else if (existing?.isDirectory() && !(await pathExists(path.join(storeDir, ".git")))) {
+    if (!options.isInit) {
+      await assertOnlyDocsIn(repoRoot, storeDir, options.requested ?? [], config.branch);
+    }
     await checkOutOverStrayDirectory(repoRoot, storeDir, config.branch);
     return;
   } else if (existing) {
@@ -135,55 +133,25 @@ async function checkOutOverStrayDirectory(
   await rename(storeDir, strayDir);
   try {
     await execGit(["worktree", "add", "--quiet", storeDir, branch], repoRoot);
+    await cp(strayDir, storeDir, { recursive: true, force: true });
   } catch (err) {
-    await rename(strayDir, storeDir);
+    // Nothing is lost with --force: the checkout has only what the branch and
+    // the set-aside directory have. It exists even after a failed `worktree
+    // add`, when a post-checkout hook is what failed.
+    await runGit(["worktree", "remove", "--force", storeDir], repoRoot);
+    await rename(strayDir, storeDir).catch(() => {
+      throw new AgentPlanError(
+        `Could not put the files of ${storeDir} back. They are in ${strayDir}. ` +
+          `This is what failed first: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
     await rm(asideDir, { recursive: true });
     throw err;
   }
 
-  await cp(strayDir, storeDir, { recursive: true, force: true });
   await rm(asideDir, { recursive: true });
   if (files.length > 0) {
     warn(`Moved ${files.length} file(s) from ${storeDir} into the docs store`);
-  }
-}
-
-async function listFilesRecursive(dir: string, base = dir): Promise<string[]> {
-  const files: string[] = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await listFilesRecursive(fullPath, base)));
-    } else {
-      files.push(path.relative(base, fullPath));
-    }
-  }
-  return files;
-}
-
-/**
- * Throws when any of `files` in `strayDir` differs from the store's copy.
- * `readStored` returns the store's content for a file, or null when the
- * store has no such file.
- */
-async function assertNoConflicts(
-  strayDir: string,
-  files: string[],
-  readStored: (file: string) => Promise<string | null>,
-): Promise<void> {
-  const conflicts: string[] = [];
-  for (const file of files) {
-    const stored = await readStored(file);
-    if (stored === null) continue;
-    if (stored !== (await readText(path.join(strayDir, file)))) conflicts.push(file);
-  }
-
-  if (conflicts.length > 0) {
-    throw new AgentPlanError(
-      `${strayDir} is a directory that isn't the docs store, and these files in it ` +
-        `differ from the store's copies: ${conflicts.join(", ")}. Move them out of the way, ` +
-        "then run the command again.",
-    );
   }
 }
 
@@ -209,7 +177,12 @@ async function adoptStrayDirectory(linkPath: string, storeDir: string): Promise<
   }
 }
 
-async function ensureStoreLink(repoRoot: string, storeDir: string): Promise<void> {
+async function ensureStoreLink(
+  repoRoot: string,
+  storeDir: string,
+  config: PlanConfig,
+  options: StoreOptions,
+): Promise<void> {
   const linkPath = getStoreLink(repoRoot);
   // True in the main checkout, where `.apl` is the store itself, and in a
   // checkout whose link is already correct.
@@ -220,6 +193,9 @@ async function ensureStoreLink(repoRoot: string, storeDir: string): Promise<void
     // Only the link itself is removed; the directory it pointed to is untouched.
     await rm(linkPath);
   } else if (existing?.isDirectory()) {
+    if (!options.isInit) {
+      await assertOnlyDocsIn(repoRoot, linkPath, options.requested ?? [], config.branch);
+    }
     await adoptStrayDirectory(linkPath, storeDir);
   } else if (existing) {
     throw new StorePathOccupiedError(linkPath);
@@ -229,36 +205,62 @@ async function ensureStoreLink(repoRoot: string, storeDir: string): Promise<void
 }
 
 /**
+ * The branch checked out in the store, "HEAD" when it is on none, or null when
+ * there is no store. Asks git in the store, because `git worktree list` still
+ * has a store that was deleted, also when a plain directory has taken its place.
+ */
+export async function storeBranch(repoRoot: string, storeDir: string): Promise<string | null> {
+  // A symlink at the store's path, such as one to a store elsewhere, isn't it.
+  if (!(await lstatSafe(storeDir))?.isDirectory()) return null;
+
+  const { stdout } = await runGit(
+    [
+      "rev-parse",
+      "--path-format=absolute",
+      ...["--show-toplevel", "--git-common-dir", "--symbolic-full-name", "HEAD"],
+    ],
+    storeDir,
+  );
+  const [root = "", gitDir = "", head = ""] = stdout.split("\n");
+  if ((await realpathSafe(root)) !== (await realpathSafe(storeDir))) return null;
+  if ((await realpathSafe(gitDir)) !== (await realpathSafe(await getGitCommonDir(repoRoot)))) {
+    return null;
+  }
+  return head.replace("refs/heads/", "");
+}
+
+/** Whether the store is there. Throws when another branch than the docs branch is checked out. */
+async function isStore(repoRoot: string, storeDir: string, branch: string): Promise<boolean> {
+  const current = await storeBranch(repoRoot, storeDir);
+  if (current === null) return false;
+  // No branch is checked out in the middle of a rebase.
+  if (current === branch || (await operationInProgress(storeDir))) return true;
+  throw new AgentPlanError(
+    `${storeDir} is not on the docs branch '${branch}'. ` +
+      `Run 'git -C ${storeDir} switch ${branch}', then run the command again.`,
+  );
+}
+
+/**
  * Ensures the docs store is ready and returns its path: the docs branch
  * checked out at `.apl` in the main checkout, and a `.apl` link to it in
  * every other checkout. Throws NotInitializedError when the branch doesn't exist and
- * cannot be fetched from the configured remote. Pass `isInit = true` when
- * called from `init`, which is about to create the branch.
+ * cannot be fetched from the configured remote.
  */
 export async function ensureStore(
   repoRoot: string,
   config: PlanConfig,
-  isInit = false,
+  options: StoreOptions = {},
 ): Promise<string> {
   const storeDir = await getStoreDir(repoRoot);
 
   await ensureInfoExclude(await getGitCommonDir(repoRoot));
 
-  // Only the parent is resolved, so a symlink sitting at the store path, such
-  // as one to a store elsewhere, doesn't count as the store.
-  const storeInResolvedParent = path.join(
-    await realpathSafe(path.dirname(storeDir)),
-    path.basename(storeDir),
-  );
-  const worktreePaths = await Promise.all(
-    (await listWorktrees(repoRoot)).map((w) => realpathSafe(w.path)),
-  );
-  const existing = await lstatSafe(storeDir);
-  if (!worktreePaths.includes(storeInResolvedParent) || !existing || existing.isSymbolicLink()) {
-    await addStoreWorktree(repoRoot, storeDir, config, isInit);
+  if (!(await isStore(repoRoot, storeDir, config.branch))) {
+    await addStoreWorktree(repoRoot, storeDir, config, options);
   }
 
-  await ensureStoreLink(repoRoot, storeDir);
+  await ensureStoreLink(repoRoot, storeDir, config, options);
   return storeDir;
 }
 

@@ -8,11 +8,14 @@ import {
   createInitializedRepo,
   createRemote,
   createRepo,
+  createSecondaryCheckout,
+  createTempDir,
   git,
   planLogMessages,
   type Repo,
   run,
   type TempDir,
+  writeScript,
 } from "./harness";
 
 /**
@@ -530,6 +533,199 @@ describe("a stop hook that keeps failing", () => {
       expect(second.exitCode).toBe(0);
       expect(published.exitCode).toBe(0);
       expect(recurred.exitCode).toBe(2);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a new conflict in one clone of a folder is reported without repeating another clone's",
+    async () => {
+      await using remote = await createRemote();
+      await using publisher = await createPublishingRepo(remote);
+      await using folder = await createTempDir();
+      const stores: string[] = [];
+      for (const clone of ["one", "two"]) {
+        const dir = join(folder.dir, clone);
+        await git(folder.dir, ["clone", remote.dir, clone]);
+        await apl(dir, ["init"]);
+        stores.push(join(dir, ".apl"));
+      }
+      const [storeOne = "", storeTwo = ""] = stores;
+      await publish(publisher, "shared.md", "# Publisher's version\n");
+      const endFolderTurn = () =>
+        apl(folder.dir, ["hook", "stop"], { stdin: JSON.stringify({ session_id: "session-a" }) });
+
+      await Bun.write(join(storeOne, "shared.md"), "# Version one\n");
+      const first = await endFolderTurn();
+      await Bun.write(join(storeTwo, "shared.md"), "# Version two\n");
+      const second = await endFolderTurn();
+      const third = await endFolderTurn();
+
+      expect(first.exitCode).toBe(2);
+      expect(first.stderr).toContain("one: apl could not publish doc edits");
+      expect(second.exitCode).toBe(2);
+      expect(second.stderr).toContain("two: apl could not publish doc edits");
+      expect(second.stderr).not.toContain("one: apl could not publish doc edits");
+      expect(third).toMatchObject({ exitCode: 0, stderr: "" });
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});
+
+describe("a store that was deleted and made again as a plain folder", () => {
+  /** A repo with published docs, and with staged, unstaged, and new code. */
+  async function createWorkingRepo(remote: TempDir): Promise<Repo> {
+    const repo = await createPublishingRepo(remote);
+    await Bun.write(join(repo.dir, "staged.txt"), "staged\n");
+    await git(repo.dir, ["add", "staged.txt"]);
+    await Bun.write(join(repo.dir, "README.md"), "# Unfinished\n");
+    await Bun.write(join(repo.dir, "new.txt"), "new\n");
+    return repo;
+  }
+
+  async function codeState(repo: Repo) {
+    const read = (file: string) => Bun.file(join(repo.dir, file)).bytes();
+    return {
+      head: await Bun.file(join(repo.dir, ".git", "HEAD")).text(),
+      main: await git(repo.dir, ["rev-parse", "main"]),
+      index: await read(".git/index"),
+      files: await Promise.all(["staged.txt", "README.md", "new.txt"].map(read)),
+    };
+  }
+
+  test.each(["main", "secondary"])(
+    "the stop hook in the %s checkout publishes the docs in it and leaves the code alone",
+    async (place) => {
+      await using remote = await createRemote();
+      await using repo = await createWorkingRepo(remote);
+      await using checkout = await createSecondaryCheckout(repo);
+      await apl(checkout.dir, ["ls"]);
+      await rm(repo.storeDir, { recursive: true });
+      await Bun.write(join(repo.storeDir, "late.md"), "# Late\n");
+      const before = await codeState(repo);
+
+      const result = await apl(place === "main" ? repo.dir : checkout.dir, ["hook", "stop"]);
+
+      expect(result.exitCode).toBe(0);
+      expect(await codeState(repo)).toEqual(before);
+      expect(await git(remote.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe(
+        "late.md\nshared.md",
+      );
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test.each(["main", "secondary"])(
+    "files that aren't docs in the %s checkout's new folder are stored only by apl init",
+    async (place) => {
+      await using repo = await createInitializedRepo();
+      await Bun.write(join(repo.storeDir, "logo.png"), "logo");
+      await apl(repo.dir, ["commit"]);
+      await using checkout = await createSecondaryCheckout(repo);
+      const { dir, storeDir } = place === "main" ? repo : checkout;
+      await rm(storeDir, { recursive: true, force: true });
+      await Bun.write(join(storeDir, "logo.png"), "logo");
+      await Bun.write(join(storeDir, ".env"), "secret");
+      await Bun.write(join(storeDir, "data.json"), "{}");
+      const committed = () => git(repo.dir, ["ls-tree", "-r", "--name-only", "apl"]);
+
+      const stopped = await apl(dir, ["hook", "stop"]);
+
+      expect(stopped.exitCode).toBe(2);
+      expect(stopped.stderr).toContain("would publish them: .env, data.json. ");
+      expect(await committed()).toBe("logo.png");
+
+      await rm(join(storeDir, ".env"));
+      expect((await apl(dir, ["add", ".apl/data.json"])).exitCode).toBe(0);
+      expect(await committed()).toBe("data.json\nlogo.png");
+
+      await rm(storeDir, { recursive: true });
+      await Bun.write(join(storeDir, "other.json"), "{}");
+      expect((await apl(dir, ["init"])).exitCode).toBe(0);
+      expect(await Bun.file(join(repo.storeDir, "other.json")).exists()).toBe(true);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a sync that is running when that happens leaves the code alone",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createWorkingRepo(remote);
+      await Bun.write(join(repo.storeDir, "draft.md"), "# Draft\n");
+      const uploadPack = join(repo.dir, ".git", "upload-pack");
+      await writeScript(
+        uploadPack,
+        `rm -rf ${repo.storeDir}\nmkdir ${repo.storeDir}\nexec git-upload-pack "$@"`,
+      );
+      await git(repo.dir, ["config", "remote.origin.uploadpack", uploadPack]);
+      // Unfinished changes would stop a rebase of the code by themselves.
+      await git(repo.dir, ["reset", "--hard"]);
+      await git(repo.dir, ["clean", "-fd"]);
+      const main = await git(repo.dir, ["rev-parse", "main"]);
+
+      const result = await apl(repo.dir, ["sync"]);
+
+      expect(result.exitCode).not.toBe(0);
+      expect(await git(repo.dir, ["rev-parse", "main"])).toBe(main);
+      expect(await git(repo.dir, ["branch", "--show-current"])).toBe("main");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test("a store on another branch is refused, and the message says how to go back", async () => {
+    await using repo = await createInitializedRepo();
+    await git(repo.storeDir, ["switch", "-c", "other"]);
+    await Bun.write(join(repo.storeDir, "draft.md"), "# Draft\n");
+
+    const refused = await apl(repo.dir, ["commit"]);
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain(`Run 'git -C ${repo.storeDir} switch apl'`);
+    await git(repo.storeDir, ["switch", "apl"]);
+    expect((await apl(repo.dir, ["commit"])).exitCode).toBe(0);
+  });
+});
+
+describe("the Finder's .DS_Store files", () => {
+  test(
+    "one that is already published is committed, and doesn't stop a sync",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createPublishingRepo(remote);
+      await Bun.write(join(repo.storeDir, ".DS_Store"), "one");
+      await git(repo.storeDir, ["add", "-f", ".DS_Store"]);
+      await git(repo.storeDir, ["commit", "-m", "Published by an old version"]);
+      await Bun.write(join(repo.storeDir, ".DS_Store"), "two");
+
+      const status = JSON.parse((await apl(repo.dir, ["status", "--json"])).stdout);
+      const diff = await apl(repo.dir, ["diff"]);
+      const sync = await apl(repo.dir, ["sync"]);
+
+      expect(status.pending).toEqual([{ path: ".DS_Store", status: " M" }]);
+      expect(diff.stdout).toContain("+two");
+      expect(sync.exitCode).toBe(0);
+      expect(await git(remote.dir, ["show", "apl:.DS_Store"])).toBe("two");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "one that isn't tracked gives way to one that a teammate published",
+    async () => {
+      await using remote = await createRemote();
+      await using teammate = await createPublishingRepo(remote);
+      await using repo = await createTeammateRepo(remote);
+      await Bun.write(join(teammate.storeDir, "plan", ".DS_Store"), "theirs");
+      await git(teammate.storeDir, ["add", "-f", "plan/.DS_Store"]);
+      await git(teammate.storeDir, ["commit", "-m", "Published by an old version"]);
+      await apl(teammate.dir, ["sync"]);
+      await Bun.write(join(repo.storeDir, "plan", ".DS_Store"), "mine");
+
+      const result = await apl(repo.dir, ["sync"]);
+
+      expect(result.exitCode).toBe(0);
+      expect(await Bun.file(join(repo.storeDir, "plan", ".DS_Store")).text()).toBe("theirs");
     },
     REMOTE_TEST_TIMEOUT_MS,
   );
