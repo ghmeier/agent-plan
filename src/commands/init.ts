@@ -39,7 +39,8 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
   const existingConfig = await readConfig(repoRoot);
   const branch = options.branch ?? existingConfig.branch ?? DEFAULT_CONFIG.branch;
   // A first doc that was interrupted leaves a config and no branch: nothing was chosen.
-  const interrupted = existingConfig.notChosen && !(await branchExists(repoRoot, branch));
+  const interrupted =
+    existingConfig.notChosen && !(await branchExists(repoRoot, existingConfig.branch));
   const configured = interrupted ? DEFAULT_CONFIG.remote : existingConfig.remote;
   const remote = options.local ? null : (options.remote ?? configured);
 
@@ -55,10 +56,11 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
   }
 
   const alreadyExisted = await branchExists(repoRoot, branch);
-  // Before the branch exists: a branch without a config syncs with origin.
-  if (remote === null) await writeConfig(repoRoot, { branch, remote });
 
   if (!alreadyExisted) {
+    // Before the branch exists: a branch without a config syncs with origin.
+    await writeConfig(repoRoot, { branch, remote });
+
     // Prefer building on an existing remote branch so that teammates who init
     // independently end up with shared history rather than unrelated orphans.
     const builtFromRemote =

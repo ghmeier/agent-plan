@@ -557,12 +557,14 @@ describe("sharing docs that started in this clone", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
-  test(
-    "apl init --local that is killed after making the branch leaves docs that stay local",
-    async () => {
+  test.each([{ choice: ["--local"] }, { choice: ["--remote", "mine"] }])(
+    "apl init $choice that is killed after making the branch keeps docs off origin",
+    async ({ choice }) => {
       await using remote = await createRemote();
+      await using mine = await createRemote();
       await using repo = await createRepo();
       await addOrigin(repo, remote);
+      await git(repo.dir, ["remote", "add", "mine", mine.dir]);
       await using temp = await createTempDir();
       await writeScript(
         join(temp.dir, "git"),
@@ -570,7 +572,7 @@ describe("sharing docs that started in this clone", () => {
           `exec ${Bun.which("git")} "$@"`,
       );
 
-      const killed = await apl(repo.dir, ["init", "--local"], {
+      const killed = await apl(repo.dir, ["init", ...choice], {
         env: { PATH: `${temp.dir}:${process.env.PATH}` },
       });
       await apl(repo.dir, ["new", "plan", "billing"]);

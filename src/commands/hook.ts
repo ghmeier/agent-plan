@@ -9,13 +9,13 @@ import { parseFrontmatter } from "../lib/frontmatter";
 import { readTextIfExists } from "../lib/fs";
 import { branchExists } from "../lib/git";
 import { currentBranch, currentLinkOfBranch, readRecordedLinks } from "../lib/links";
-import { StoreBusyError, withStoreLock } from "../lib/lock";
-import { findRepoRoot, getGitCommonDir, getStoreDir } from "../lib/paths";
+import { StoreBusyError } from "../lib/lock";
+import { findRepoRoot, getGitCommonDir } from "../lib/paths";
 import { isRemembered, remember } from "../lib/remembered-remotes";
 import { didNotAnswer, remoteState, sessionNetwork, UNATTENDED_FETCH } from "../lib/remote";
 import { clearReportedFailures, markReported } from "../lib/reported-failures";
 import { findCloneToSetUp, setUpFromOrigin } from "../lib/self-setup";
-import { ensureStore, storeBranch } from "../lib/worktree";
+import { ensureStore } from "../lib/worktree";
 import { findDocs } from "./ls";
 import { pullDocs } from "./pull";
 import { syncPlans } from "./sync";
@@ -100,10 +100,8 @@ async function pullAtSessionStart(repoRoot: string): Promise<void> {
  * apl command is busy, perhaps checking it out.
  */
 async function storeToRead(repoRoot: string): Promise<string | null> {
-  const config = await readConfig(repoRoot);
-  const ensure = () => ensureStore(repoRoot, config);
-  if ((await storeBranch(repoRoot, await getStoreDir(repoRoot))) !== null) return ensure();
-  return withStoreLock(repoRoot, ensure, SESSION_LOCK_WAIT_MS).catch((err) => {
+  const options = { lockWaitMs: SESSION_LOCK_WAIT_MS };
+  return ensureStore(repoRoot, await readConfig(repoRoot), options).catch((err) => {
     if (err instanceof StoreBusyError) return null;
     throw err;
   });

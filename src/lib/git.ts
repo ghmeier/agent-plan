@@ -34,6 +34,8 @@ export interface GitOptions {
   noPrompts?: boolean;
   /** Lets git use the repo around `cwd` when `cwd` is an `.apl` that isn't the store. */
   anyFolder?: boolean;
+  /** Uses this index file instead of the checkout's own. */
+  index?: string;
 }
 
 /**
@@ -57,7 +59,7 @@ export async function runGit(
   cwd: string,
   options: GitOptions = {},
 ): Promise<GitResult> {
-  const { timeoutMs, noPrompts = false, anyFolder = false } = options;
+  const { timeoutMs, noPrompts = false, anyFolder = false, index } = options;
   // Its own process group, so that a timeout also ends the ssh or
   // git-remote-https child that git is waiting for. Such a group can't read
   // from the terminal, so it is only for commands that never ask.
@@ -68,6 +70,7 @@ export async function runGit(
     env: {
       ...process.env,
       ...(anyFolder ? {} : keptInStore(cwd)),
+      ...(index ? { GIT_INDEX_FILE: index } : {}),
       ...(noPrompts ? await promptFreeEnvironment(cwd) : {}),
       // apl reads git's messages, which are otherwise in the user's language.
       LC_ALL: "C",
@@ -198,8 +201,12 @@ export async function assertCanCommit(repoRoot: string): Promise<void> {
 }
 
 /** Runs git in `cwd` and returns trimmed stdout. Throws on a non-zero exit. */
-export async function execGit(args: string[], cwd: string): Promise<string> {
-  const { exitCode, stdout, stderr } = await runGit(args, cwd);
+export async function execGit(
+  args: string[],
+  cwd: string,
+  options: GitOptions = {},
+): Promise<string> {
+  const { exitCode, stdout, stderr } = await runGit(args, cwd, options);
   if (exitCode !== 0) {
     assertIdentityKnown(stderr);
     throw new Error(`git ${args.join(" ")} failed (exit ${exitCode}): ${stderr.trim()}`);

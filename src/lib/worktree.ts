@@ -13,7 +13,8 @@ import path from "node:path";
 import { type PlanConfig, STORE_LINK_NAME } from "../types";
 import { AgentPlanError, NotInitializedError, StorePathOccupiedError } from "./errors";
 import { readTextIfExists } from "./fs";
-import { branchExists, execGit, runGit } from "./git";
+import { branchExists, execGit, gitPath, runGit } from "./git";
+import { withStoreLock } from "./lock";
 import { warn } from "./output";
 import { getGitCommonDir, getStoreDir, getStoreLink, listWorktrees, realpathSafe } from "./paths";
 import { fetchDocsBranch, upstreamRef } from "./remote";
@@ -61,6 +62,8 @@ export interface StoreOptions {
   isInit?: boolean;
   /** Files in `.apl/` that the user asked to store, and that needn't be docs. */
   requested?: string[];
+  /** How long to wait for another apl command when the store has to be made or finished. */
+  lockWaitMs?: number;
 }
 
 /** Checks out the docs branch at the store path, fetching it from the remote if needed. */
@@ -235,10 +238,50 @@ async function isStore(repoRoot: string, storeDir: string, branch: string): Prom
   if (current === null) return false;
   // No branch is checked out in the middle of a rebase.
   if (current === branch || (await operationInProgress(storeDir))) return true;
+  // Git sets the branch shortly after it makes the worktree, and was killed in between.
+  if (await isHalfMade(storeDir)) return true;
   throw new AgentPlanError(
     `${storeDir} is not on the docs branch '${branch}'. ` +
       `Run 'git -C ${storeDir} switch ${branch}', then run the command again.`,
   );
+}
+
+/**
+ * Whether git was killed while it checked the docs out. It writes the index
+ * last, and without one every doc looks deleted, so the next sync would delete
+ * them for everyone.
+ */
+async function isHalfMade(storeDir: string): Promise<boolean> {
+  return !(await pathExists(await gitPath(storeDir, "index")));
+}
+
+/** Writes the docs that are missing from a half-made store, and keeps files that someone put there. */
+async function finishCheckout(repoRoot: string, storeDir: string, branch: string): Promise<void> {
+  // Left by the git that was killed: the caller holds the store lock.
+  for (const file of ["index.lock", "HEAD.lock"]) {
+    await rm(await gitPath(storeDir, file), { force: true });
+  }
+  await runGit(["worktree", "unlock", storeDir], repoRoot);
+  await execGit(["symbolic-ref", "HEAD", `refs/heads/${branch}`], storeDir);
+
+  const listed = await execGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], storeDir);
+  for (const file of listed.split("\0").filter(Boolean)) {
+    const target = path.join(storeDir, file);
+    const found = await readTextIfExists(target);
+    if (found === null) continue;
+    // Git was cut off while it wrote this one.
+    const { stdout } = await runGit(["show", `HEAD:${file}`], storeDir);
+    if (found !== stdout && stdout.startsWith(found)) await rm(target);
+  }
+
+  // The index comes last here too, so that this can be interrupted as well.
+  const index = await gitPath(storeDir, "index");
+  const unfinished = `${index}.unfinished`;
+  await rm(unfinished, { force: true });
+  await execGit(["read-tree", "HEAD"], storeDir, { index: unfinished });
+  // Without --force it leaves files that are there, and counts them as a failure.
+  await runGit(["checkout-index", "--all", "--quiet"], storeDir, { index: unfinished });
+  await rename(unfinished, index);
 }
 
 /**
@@ -256,8 +299,14 @@ export async function ensureStore(
 
   await ensureInfoExclude(await getGitCommonDir(repoRoot));
 
-  if (!(await isStore(repoRoot, storeDir, config.branch))) {
-    await addStoreWorktree(repoRoot, storeDir, config, options);
+  const exists = () => isStore(repoRoot, storeDir, config.branch);
+  if (!(await exists()) || (await isHalfMade(storeDir))) {
+    // With the lock, because a store that another command is making looks half-made.
+    const make = async () => {
+      if (!(await exists())) await addStoreWorktree(repoRoot, storeDir, config, options);
+      else if (await isHalfMade(storeDir)) await finishCheckout(repoRoot, storeDir, config.branch);
+    };
+    await withStoreLock(repoRoot, make, options.lockWaitMs);
   }
 
   await ensureStoreLink(repoRoot, storeDir, config, options);

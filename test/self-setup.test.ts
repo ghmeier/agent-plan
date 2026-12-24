@@ -754,3 +754,36 @@ describe("a session in the folder above several clones", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 });
+
+describe("a store that git did not finish", () => {
+  test(
+    "a sync after git was killed in the checkout restores the docs, and keeps what was written since",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createInitializedRepo();
+      await addOrigin(repo, remote);
+      const files = { "plan/a.md": "# Whole\n", "plan/b.md": "# Cut off\n", "plan/c.md": "# C\n" };
+      for (const [file, text] of Object.entries(files)) {
+        await Bun.write(join(repo.storeDir, file), text);
+      }
+      await apl(repo.dir, ["sync"]);
+      const gitDir = await git(repo.storeDir, ["rev-parse", "--absolute-git-dir"]);
+      await rename(join(gitDir, "index"), join(gitDir, "index.lock"));
+      await rm(join(repo.storeDir, "plan/a.md"));
+      await Bun.write(join(repo.storeDir, "plan/b.md"), "# Cu");
+      await Bun.write(join(repo.storeDir, "plan/c.md"), "# Edited\n");
+      await Bun.write(join(repo.storeDir, "plan/new.md"), "# New\n");
+
+      const result = await apl(repo.dir, ["sync"]);
+
+      expect(result.exitCode).toBe(0);
+      const published = async (file: string) =>
+        `${await git(remote.dir, ["show", `apl:${file}`])}\n`;
+      expect(await published("plan/a.md")).toBe(files["plan/a.md"]);
+      expect(await published("plan/b.md")).toBe(files["plan/b.md"]);
+      expect(await published("plan/c.md")).toBe("# Edited\n");
+      expect(await published("plan/new.md")).toBe("# New\n");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});
