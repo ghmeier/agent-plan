@@ -39,8 +39,14 @@ export function missingRemoteMessage(name: string): string {
 
 const FETCH_TIMEOUT_MS = Number(process.env.APL_FETCH_TIMEOUT_MS) || 45_000;
 
-/** For a fetch that holds the store lock while nobody can answer git's questions. */
+/** For a fetch or push that holds the store lock while nobody can answer git's questions. */
 export const UNATTENDED_FETCH: GitOptions = { timeoutMs: FETCH_TIMEOUT_MS, noPrompts: true };
+
+/** For the fetch that a session waits for when it starts. */
+export const SESSION_FETCH: GitOptions = {
+  timeoutMs: Math.min(5_000, FETCH_TIMEOUT_MS),
+  noPrompts: true,
+};
 
 /** For a fetch by a command that a person may have typed. APL_FETCH_TIMEOUT_MS overrides the limit. */
 export const COMMAND_FETCH: GitOptions = {

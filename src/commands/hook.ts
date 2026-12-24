@@ -1,5 +1,5 @@
-import { readdir, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { text as readStream } from "node:stream/consumers";
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
@@ -7,10 +7,10 @@ import { readDocTypes } from "../lib/doc-types";
 import { AgentPlanError, SyncError } from "../lib/errors";
 import { parseFrontmatter } from "../lib/frontmatter";
 import { readTextIfExists } from "../lib/fs";
-import { branchExists, type GitOptions } from "../lib/git";
+import { branchExists } from "../lib/git";
 import { currentBranch, currentLinkOfBranch, readRecordedLinks } from "../lib/links";
 import { findRepoRoot, getGitCommonDir } from "../lib/paths";
-import { UNATTENDED_FETCH } from "../lib/remote";
+import { SESSION_FETCH, UNATTENDED_FETCH } from "../lib/remote";
 import { clearReportedFailures, markReported } from "../lib/reported-failures";
 import { findCloneToSetUp, setUpFromOrigin } from "../lib/self-setup";
 import { ensureStore } from "../lib/worktree";
@@ -57,6 +57,27 @@ async function setUpNewClone(
   }
 }
 
+const SKIP_PULL_MS = 10 * 60 * 1000;
+
+/** Pulls, unless origin ran into the time limit a short while ago. */
+async function pullAtSessionStart(): Promise<void> {
+  const marker = join(await getGitCommonDir(await findRepoRoot()), "agent-plan", "pull-timed-out");
+  const timedOutAt = await stat(marker).then(
+    ({ mtimeMs }) => mtimeMs,
+    () => 0,
+  );
+  if (Date.now() - timedOutAt < SKIP_PULL_MS) return;
+  try {
+    await pullDocs({ quiet: true, fetch: SESSION_FETCH });
+  } catch (err) {
+    if (err instanceof SyncError && err.message.includes("took longer than")) {
+      await mkdir(dirname(marker), { recursive: true });
+      await writeFile(marker, "");
+    }
+    throw err;
+  }
+}
+
 /**
  * Brings in teammates' docs and prints a pointer to the plugin's skill and
  * the open handoffs, which Claude Code and Codex add to the session's context. Without
@@ -65,9 +86,9 @@ async function setUpNewClone(
  * that output rather than failing the hook, so the session still starts with
  * the list.
  */
-async function printDocsContext(print: Print, options: { fetch?: GitOptions }): Promise<void> {
+async function printDocsContext(print: Print): Promise<void> {
   try {
-    await pullDocs({ quiet: true, fetch: options.fetch });
+    await pullAtSessionStart();
   } catch (err) {
     const message = err instanceof AgentPlanError ? err.message : String(err);
     print(`apl could not pull teammates' doc changes: ${message}`);
@@ -129,7 +150,7 @@ async function printLinkedDocs(print: Print): Promise<void> {
 async function publishDocs(sessionId: string | null): Promise<void> {
   const repoRoot = await findRepoRoot();
   try {
-    await syncPlans({ ifChanged: true });
+    await syncPlans({ ifChanged: true, network: UNATTENDED_FETCH });
     await clearReportedFailures(repoRoot);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -213,7 +234,7 @@ async function sessionStart(): Promise<void> {
 async function startIn(cloneToSetUp: string | null, print: Print): Promise<void> {
   const setUp = cloneToSetUp === null ? "not needed" : await setUpNewClone(cloneToSetUp, print);
   if (setUp === "failed" || !(await docsEnabledHere())) return;
-  await printDocsContext(print, { fetch: setUp === "done" ? UNATTENDED_FETCH : undefined });
+  await printDocsContext(print);
   await printLinkedDocs(print);
 }
 

@@ -45,8 +45,9 @@ export async function setUpFromOrigin(repoRoot: string): Promise<boolean> {
     await assertStorePathsFree(repoRoot);
     await assertNoStrayFiles(repoRoot);
     const { branch } = DEFAULT_CONFIG;
-    await execGit(["branch", branch, upstreamRef(REMOTE, DEFAULT_CONFIG)], repoRoot);
-    await createStore(repoRoot, DEFAULT_CONFIG);
+    await createStore(repoRoot, DEFAULT_CONFIG, () =>
+      execGit(["branch", branch, upstreamRef(REMOTE, DEFAULT_CONFIG)], repoRoot),
+    );
     return true;
   });
 }

@@ -37,14 +37,14 @@ In a script, such as a cloud environment's setup script, run `apl setup --yes`. 
 
 ## Set up a repository
 
-There's nothing to do. The first doc you or an agent creates starts the `apl` branch, and the next sync pushes it to
-`origin`. In a clone of a repository that already has docs, the plugin brings them in when the first session starts.
+There's nothing to do. The first doc you or an agent creates starts the `apl` branch, which stays in your
+clone, with no backup, until you share it with `apl init --remote origin` and `apl sync`. Everyone who can read the
+repository can then read the docs and their history. In a clone of a repository that already has docs, the plugin brings them in when the first session starts.
 
-Run `apl init` only to keep a clone's docs somewhere else, or to set up before there is a doc:
+Run `apl init` only to choose where a clone's docs go:
 
 ```bash
-apl init                  # sync docs with origin
-apl init --remote mine    # or with another git remote
+apl init --remote origin  # sync docs with origin, or another git remote
 apl init --local          # or keep them in this clone only, with no backup
 ```
 

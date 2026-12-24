@@ -56,6 +56,9 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
   const alreadyExisted = await branchExists(repoRoot, branch);
 
   if (!alreadyExisted) {
+    // First, because a branch without a config syncs with origin.
+    await writeConfig(repoRoot, { branch, remote });
+
     // Prefer building on an existing remote branch so that teammates who init
     // independently end up with shared history rather than unrelated orphans.
     const builtFromRemote =

@@ -7,7 +7,7 @@ import { getConfigPath, getGitCommonDir, getStoreDir, listWorktrees, realpathSaf
 import { ensureStore, type StoreOptions } from "./worktree";
 
 /**
- * Checks out the docs branch that the caller has just created. When that
+ * Creates the docs branch with `createBranch` and checks it out. When that
  * fails, everything is undone: the clone would otherwise look set up, and its
  * hooks would fail on it or publish an empty branch. The exception is a store
  * that already has files of the user's in it, which stays, set up.
@@ -15,13 +15,15 @@ import { ensureStore, type StoreOptions } from "./worktree";
 export async function createStore(
   repoRoot: string,
   config: PlanConfig,
+  createBranch: () => Promise<unknown>,
   options: StoreOptions = {},
 ): Promise<string> {
   const configPath = getConfigPath(await getGitCommonDir(repoRoot));
   const hadConfig = await fileExists(configPath);
   try {
-    // First, because nothing has been moved into the store yet if it fails.
+    // First, because a branch without a config syncs with origin.
     await writeConfig(repoRoot, config);
+    await createBranch();
     return await ensureStore(repoRoot, config, options);
   } catch (err) {
     if (await removeEmptyStore(repoRoot, config)) {

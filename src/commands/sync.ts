@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
 import { AgentPlanError, SyncError } from "../lib/errors";
-import { runGit, SKIP_CODE_HOOKS } from "../lib/git";
+import { type GitOptions, runGit, SKIP_CODE_HOOKS } from "../lib/git";
 import { withStoreLock } from "../lib/lock";
 import { info, success } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
@@ -21,6 +21,7 @@ export interface SyncOptions {
   cwd?: string;
   /** Skip the network entirely when there's nothing local to publish. */
   ifChanged?: boolean;
+  network?: GitOptions;
 }
 
 /**
@@ -57,13 +58,14 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
       return;
     }
 
-    if (await fetchDocsBranch(repoRoot, remote, config)) {
+    if (await fetchDocsBranch(repoRoot, remote, config, options.network)) {
       await rebaseOntoRemote(storeDir, upstream);
     }
 
     const push = await runGit(
       ["push", SKIP_CODE_HOOKS, remote, `refs/heads/${config.branch}:refs/heads/${config.branch}`],
       repoRoot,
+      options.network,
     );
     if (push.exitCode !== 0) {
       throw new SyncError(

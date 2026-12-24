@@ -34,7 +34,7 @@ apl new plan billing/stripe-retries --title "Stripe webhook retries" --tag billi
 
 `apl new <type> <area>/<slug>` creates `.apl/<type>/<area>/<slug>.md` from a template and prints its path, so don't repeat the type in the name. Pass `--title`; without it the title comes from the file name. Then fill it in with your normal file tools. The built-in types are `plan`, `research`, and `handoff`; run `apl types` to see this team's types and their statuses. Name docs by the area of the code they cover.
 
-In a repo without docs, the first `apl new` creates the docs branch, so don't run `apl init`. Its note on stderr says whether the next sync pushes that branch; tell the user, because teammates will see it.
+In a repo without docs, the first `apl new` creates the docs branch, so don't run `apl init`. Those docs stay in this clone, with no backup. Ask the user once whether to share them with everyone who can read the repo, and only if they agree run `apl init --remote origin` and `apl sync`.
 
 Edit existing docs in place with normal file tools. Keep `status` current as work moves along by running `apl set <doc> --status <status>` rather than editing the frontmatter line. Teams can define their own types and statuses, so pick a status that `apl types` lists for the doc's type rather than assuming one. With the built-in types, a plan goes `draft`, then `active`, then `completed` or `archived`. Don't edit the `created` and `updated` dates; apl sets them.
 

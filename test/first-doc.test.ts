@@ -29,7 +29,7 @@ describe("the first doc of a repo that was never set up", () => {
     { args: ["new", "plan", "billing", "--json"], doc: "plan/billing.md" },
     { args: ["add", "notes.md"], doc: "notes.md" },
   ])(
-    "apl $args creates the docs branch, and sync publishes it",
+    "apl $args creates the docs branch, which is published once origin is chosen",
     async ({ args, doc }) => {
       await using remote = await createRemote();
       await using repo = await createRepo();
@@ -41,8 +41,10 @@ describe("the first doc of a repo that was never set up", () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).not.toContain("Created branch");
       expect(result.stderr).toContain("Created branch 'apl'");
+      await apl(repo.dir, ["hook", "stop"]);
       expect(await git(remote.dir, ["branch", "--list", "apl"])).toBe("");
-      await apl(repo.dir, ["sync"]);
+      await apl(repo.dir, ["init", "--remote", "origin"]);
+      await apl(repo.dir, ["hook", "stop"]);
       expect(await git(remote.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe(doc);
     },
     REMOTE_TEST_TIMEOUT_MS,
@@ -207,7 +209,7 @@ describe("the first doc of a repo that was never set up", () => {
 
         expect(refused.exitCode).toBe(1);
         expect(refused.stderr).toContain(
-          `${dir} has files that are not docs, and the next sync would publish them: ` +
+          `${dir} has files that are not docs, and syncing would publish them: ` +
             ".env, .secret/a.md, keys/id_rsa. ",
         );
         expect(await localBranch(repo.dir)).toBe("");
@@ -267,7 +269,7 @@ describe("the first doc of a repo that was never set up", () => {
 
     expect(await Bun.file(join(repo.dir, ".git", "agent-plan", "config.json")).json()).toEqual({
       branch: "apl",
-      remote: "origin",
+      remote: null,
     });
   });
 
