@@ -2,7 +2,7 @@ import type { PlanConfig } from "../types";
 import { BUILTIN_TYPES, type DocType } from "./doc-types";
 import { AgentPlanError } from "./errors";
 import { branchExists, createOrphanBranch, execGit } from "./git";
-import { assertOnlyDocsStray, assertStorePathsFree, createStore } from "./new-store";
+import { createStore } from "./new-store";
 import { hint } from "./output";
 import {
   COMMAND_FETCH,
@@ -12,6 +12,7 @@ import {
   remoteState,
   upstreamRef,
 } from "./remote";
+import { assertOnlyDocsStray, assertStorePathsFree } from "./stray-files";
 import { ensureStore } from "./worktree";
 
 /**

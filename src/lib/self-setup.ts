@@ -5,9 +5,10 @@ import { DEFAULT_CONFIG } from "../types";
 import { fileExists, readTextIfExists } from "./fs";
 import { branchExists, execGit, runGit } from "./git";
 import { withStoreLock } from "./lock";
-import { assertNoStrayFiles, assertStorePathsFree, createStore } from "./new-store";
+import { createStore } from "./new-store";
 import { findRepoRoot, getConfigPath, getGitCommonDir } from "./paths";
 import { fetchDocsBranch, isDocsHistory, UNATTENDED_FETCH, upstreamRef } from "./remote";
+import { assertNoStrayFiles, assertStorePathsFree } from "./stray-files";
 
 const REMOTE = "origin";
 const CHECK_TIMEOUT_MS = 5_000;

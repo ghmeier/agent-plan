@@ -310,6 +310,17 @@ describe("the user's own settings", () => {
     expect(await readdir(join(machine.dir, "dotfiles"))).toEqual(["settings.json"]);
   });
 
+  test("a link to a rules file that doesn't exist yet stays a link", async () => {
+    await using machine = await createMachine({ codex: INSTALLS_IN_CODEX });
+    await mkdir(join(machine.dir, "dotfiles"));
+    await mkdir(join(machine.dir, ".codex", "rules"), { recursive: true });
+    await symlink(join(machine.dir, "dotfiles", "rules"), join(machine.dir, CODEX_RULES));
+
+    await setup(machine, "--yes");
+
+    expect(await machine.read("dotfiles/rules")).toBe(CODEX_RULE);
+  });
+
   test("Codex's other rules are kept, also without a final newline", async () => {
     await using machine = await createMachine({ codex: INSTALLS_IN_CODEX });
     const existing = 'prefix_rule(pattern=["apl", "ls"], decision="allow")';

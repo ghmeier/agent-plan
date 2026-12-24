@@ -4,7 +4,6 @@ import {
   lstat,
   mkdir,
   mkdtemp,
-  readdir,
   readFile,
   rename,
   rm,
@@ -13,11 +12,19 @@ import {
 import path from "node:path";
 import type { PlanConfig } from "../types";
 import { AgentPlanError, NotInitializedError, StorePathOccupiedError } from "./errors";
-import { readText, readTextIfExists } from "./fs";
+import { readTextIfExists } from "./fs";
 import { branchExists, execGit, runGit } from "./git";
 import { warn } from "./output";
-import { getGitCommonDir, getStoreDir, getStoreLink, realpathSafe, STORE_LINK_NAME } from "./paths";
-import { createBranchFromRemote } from "./remote";
+import {
+  getGitCommonDir,
+  getStoreDir,
+  getStoreLink,
+  listWorktrees,
+  realpathSafe,
+  STORE_LINK_NAME,
+} from "./paths";
+import { fetchDocsBranch, upstreamRef } from "./remote";
+import { assertNoConflicts, assertOnlyDocsStray, listFilesRecursive } from "./stray-files";
 
 async function lstatSafe(p: string): Promise<Awaited<ReturnType<typeof lstat>> | null> {
   try {
@@ -29,25 +36,6 @@ async function lstatSafe(p: string): Promise<Awaited<ReturnType<typeof lstat>> |
 
 async function pathExists(p: string): Promise<boolean> {
   return (await lstatSafe(p)) !== null;
-}
-
-interface WorktreeEntry {
-  path: string;
-  branch?: string;
-}
-
-export async function listWorktrees(repoRoot: string): Promise<WorktreeEntry[]> {
-  const output = await execGit(["worktree", "list", "--porcelain"], repoRoot);
-  const entries: WorktreeEntry[] = [];
-  for (const line of output.split("\n")) {
-    if (line.startsWith("worktree ")) {
-      entries.push({ path: line.slice("worktree ".length) });
-    } else if (line.startsWith("branch refs/heads/")) {
-      const current = entries.at(-1);
-      if (current) current.branch = line.slice("branch refs/heads/".length);
-    }
-  }
-  return entries;
 }
 
 /** Adds `.apl` to `<git-common-dir>/info/exclude` if not already present.
@@ -78,10 +66,11 @@ async function addStoreWorktree(
 ): Promise<void> {
   if (!isInit && !(await branchExists(repoRoot, config.branch))) {
     if (config.remote === null) throw new NotInitializedError();
-    const created = await createBranchFromRemote(repoRoot, config.remote, config).catch(
-      () => false,
-    );
-    if (!created) throw new NotInitializedError();
+    const found = await fetchDocsBranch(repoRoot, config.remote, config).catch(() => false);
+    if (!found) throw new NotInitializedError();
+    const upstream = upstreamRef(config.remote, config);
+    await assertOnlyDocsStray(repoRoot, [], upstream);
+    await execGit(["branch", config.branch, upstream], repoRoot);
   }
 
   // Drops registrations whose directories were deleted, so a store removed
@@ -134,57 +123,25 @@ async function checkOutOverStrayDirectory(
   await rename(storeDir, strayDir);
   try {
     await execGit(["worktree", "add", "--quiet", storeDir, branch], repoRoot);
+    await cp(strayDir, storeDir, { recursive: true, force: true });
   } catch (err) {
-    // A failing post-checkout hook fails the command after the checkout.
+    // Nothing is lost with --force: the checkout has only what the branch and
+    // the set-aside directory have. It exists even after a failed `worktree
+    // add`, when a post-checkout hook is what failed.
     await runGit(["worktree", "remove", "--force", storeDir], repoRoot);
-    await rename(strayDir, storeDir);
+    await rename(strayDir, storeDir).catch(() => {
+      throw new AgentPlanError(
+        `Could not put the files of ${storeDir} back. They are in ${strayDir}. ` +
+          `This is what failed first: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
     await rm(asideDir, { recursive: true });
     throw err;
   }
 
-  await cp(strayDir, storeDir, { recursive: true, force: true });
   await rm(asideDir, { recursive: true });
   if (files.length > 0) {
     warn(`Moved ${files.length} file(s) from ${storeDir} into the docs store`);
-  }
-}
-
-export async function listFilesRecursive(dir: string, base = dir): Promise<string[]> {
-  const files: string[] = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await listFilesRecursive(fullPath, base)));
-    } else {
-      files.push(path.relative(base, fullPath));
-    }
-  }
-  return files;
-}
-
-/**
- * Throws when any of `files` in `strayDir` differs from the store's copy.
- * `readStored` returns the store's content for a file, or null when the
- * store has no such file.
- */
-export async function assertNoConflicts(
-  strayDir: string,
-  files: string[],
-  readStored: (file: string) => Promise<string | null>,
-): Promise<void> {
-  const conflicts: string[] = [];
-  for (const file of files) {
-    const stored = await readStored(file);
-    if (stored === null) continue;
-    if (stored !== (await readText(path.join(strayDir, file)))) conflicts.push(file);
-  }
-
-  if (conflicts.length > 0) {
-    throw new AgentPlanError(
-      `${strayDir} is a directory that isn't the docs store, and these files in it ` +
-        `differ from the store's copies: ${conflicts.join(", ")}. Move them out of the way, ` +
-        "then run the command again.",
-    );
   }
 }
 

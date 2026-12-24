@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
-import { execGit, runGit } from "../lib/git";
+import { DOCS_PATHSPEC, execGit, runGit } from "../lib/git";
 import { findRepoRoot } from "../lib/paths";
 import { ensureStore } from "../lib/worktree";
 
@@ -15,7 +15,7 @@ async function runDiff(args: string[], storeDir: string): Promise<string> {
 
 /** Diffs tracked files against HEAD, plus new files that `git diff` alone would leave out. */
 async function gitDiff(storeDir: string, planPath?: string): Promise<string> {
-  const pathspec = planPath ? ["--", planPath] : [];
+  const pathspec = ["--", ...(planPath ? [planPath] : DOCS_PATHSPEC)];
   const tracked = await runDiff(["HEAD", ...pathspec], storeDir);
 
   const untrackedList = await execGit(

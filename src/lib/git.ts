@@ -32,6 +32,12 @@ export interface GitOptions {
   noPrompts?: boolean;
 }
 
+/** Written by macOS in every folder that someone opens. */
+export const FINDER_FILE = ".DS_Store";
+
+/** Everything in the store that apl commits. */
+export const DOCS_PATHSPEC = [".", `:(exclude,glob)**/${FINDER_FILE}`];
+
 /** Runs git in `cwd` and returns its output without throwing on a non-zero exit. */
 export async function runGit(
   args: string[],
@@ -147,8 +153,9 @@ async function promptFreeEnvironment(cwd: string): Promise<Record<string, string
   const program = GIT_SSH ? `'${GIT_SSH.replaceAll("'", "'\\''")}'` : "ssh";
   return {
     GIT_TERMINAL_PROMPT: "0",
-    // Empty turns askpass programs off, including core.askPass and SSH_ASKPASS.
-    GIT_ASKPASS: "",
+    // A GIT_ASKPASS from the environment usually supplies a token, as on CI. Empty
+    // turns off core.askPass and SSH_ASKPASS, which usually open a window.
+    GIT_ASKPASS: process.env.GIT_ASKPASS ?? "",
     // Git Credential Manager opens a window unless told not to.
     GCM_INTERACTIVE: "never",
     GIT_SSH_COMMAND: `${GIT_SSH_COMMAND || configured || program} -o BatchMode=yes`,

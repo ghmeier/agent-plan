@@ -127,3 +127,22 @@ export async function getMainWorktreeRoot(repoRoot: string): Promise<string> {
 export function getConfigPath(gitCommonDir: string): string {
   return path.join(gitCommonDir, "agent-plan", "config.json");
 }
+
+interface WorktreeEntry {
+  path: string;
+  branch?: string;
+}
+
+export async function listWorktrees(repoRoot: string): Promise<WorktreeEntry[]> {
+  const output = await execGit(["worktree", "list", "--porcelain"], repoRoot);
+  const entries: WorktreeEntry[] = [];
+  for (const line of output.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      entries.push({ path: line.slice("worktree ".length) });
+    } else if (line.startsWith("branch refs/heads/")) {
+      const current = entries.at(-1);
+      if (current) current.branch = line.slice("branch refs/heads/".length);
+    }
+  }
+  return entries;
+}

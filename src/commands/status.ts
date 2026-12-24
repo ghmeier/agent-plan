@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
-import { runGit } from "../lib/git";
+import { DOCS_PATHSPEC, runGit } from "../lib/git";
 import { colors } from "../lib/output";
 import { findRepoRoot, getStoreLink } from "../lib/paths";
 import { aheadBehind, remoteState, upstreamRef } from "../lib/remote";
@@ -14,7 +14,7 @@ interface PendingFile {
 
 async function pendingFiles(storeDir: string): Promise<PendingFile[]> {
   const { stdout } = await runGit(
-    ["status", "--porcelain", "-z", "--untracked-files=all"],
+    ["status", "--porcelain", "-z", "--untracked-files=all", "--", ...DOCS_PATHSPEC],
     storeDir,
   );
   const entries = stdout.split("\0").filter(Boolean);

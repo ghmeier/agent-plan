@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdir, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   addOrigin,
@@ -332,6 +332,133 @@ describe("the first doc of a repo that was never set up", () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain("café.md");
       expect((await apl(repo.dir, ["ls", "--short"])).stdout).toBe("café.md\n");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});
+
+describe("files that are in .apl/ before the docs branch", () => {
+  test.each([
+    { reason: "git ignores it", ignored: "wip.md\n", showUntracked: "normal" },
+    { reason: "git hides it", ignored: "", showUntracked: "no" },
+  ])(
+    "a doc that is already in the store survives a failure after that, also when $reason",
+    async ({ ignored, showUntracked }) => {
+      await using repo = await createRepo();
+      await using checkout = await createSecondaryCheckout(repo);
+      const wip = join(repo.storeDir, "wip.md");
+      await Bun.write(wip, "# Work in progress\n");
+      await Bun.write(join(repo.dir, ".git", "info", "exclude"), ignored);
+      await git(repo.dir, ["config", "status.showUntrackedFiles", showUntracked]);
+      // Runs once the store is checked out, and blocks the other checkout's link to it.
+      const hook = join(repo.dir, ".git", "hooks", "post-checkout");
+      await writeScript(hook, `touch ${checkout.storeDir}`);
+
+      const failed = await apl(checkout.dir, ["new", "plan", "billing"]);
+
+      expect(failed.exitCode).toBe(1);
+      expect(await Bun.file(wip).text()).toBe("# Work in progress\n");
+      expect(await localBranch(repo.dir)).toContain("apl");
+      expect(await Bun.file(join(repo.dir, ".git", "agent-plan", "config.json")).exists()).toBe(
+        true,
+      );
+
+      await rm(checkout.storeDir);
+      expect((await apl(checkout.dir, ["ls", "--short"])).stdout).toBe("wip.md\n");
+    },
+  );
+
+  test("they are put back when they can't be moved into the store", async () => {
+    await using repo = await createRepo();
+    const draft = join(repo.storeDir, "draft.md");
+    await Bun.write(draft, "# Draft\n");
+    // A directory in the store where the file has to go.
+    await writeScript(join(repo.dir, ".git", "hooks", "post-checkout"), "mkdir draft.md");
+
+    const failed = await apl(repo.dir, ["new", "plan", "billing"]);
+
+    expect(failed.exitCode).not.toBe(0);
+    expect(await Bun.file(draft).text()).toBe("# Draft\n");
+    expect(await localBranch(repo.dir)).toBe("");
+    const inGitDir = await readdir(join(repo.dir, ".git"));
+    expect(inGitDir.filter((name) => name.startsWith("apl-stray-"))).toEqual([]);
+  });
+
+  test(
+    "a command that only reads docs doesn't take in files that aren't docs either",
+    async () => {
+      await using remote = await createRemote();
+      await using teammate = await createInitializedRepo();
+      await addOrigin(teammate, remote);
+      await apl(teammate.dir, ["sync"]);
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+      await Bun.write(join(repo.storeDir, "creds.json"), "secret");
+
+      const refused = await apl(repo.dir, ["ls"]);
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr).toContain("would publish them: creds.json. ");
+      expect(await localBranch(repo.dir)).toBe("");
+      expect((await apl(repo.dir, ["init"])).exitCode).toBe(0);
+      expect(await Bun.file(join(repo.storeDir, "creds.json")).text()).toBe("secret");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test("apl's own files are taken in, and the Finder's are neither refused nor published", async () => {
+    await using repo = await createRepo();
+    await Bun.write(join(repo.storeDir, "config.json"), '{"types": {"adr": {}}}');
+    await Bun.write(join(repo.storeDir, ".templates", "adr.md"), "# Decision\n");
+    await Bun.write(join(repo.storeDir, ".DS_Store"), "finder");
+    await mkdir(join(repo.storeDir, "plan"));
+    await Bun.write(join(repo.storeDir, "plan", ".DS_Store"), "finder");
+    await Bun.write(join(repo.dir, "notes.md"), "# Notes\n");
+
+    const result = await apl(repo.dir, ["add", "notes.md"]);
+
+    expect(result.exitCode).toBe(0);
+    await apl(repo.dir, ["commit"]);
+    expect(await git(repo.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe(
+      ".templates/adr.md\nconfig.json\nnotes.md",
+    );
+    expect(JSON.parse((await apl(repo.dir, ["status", "--json"])).stdout).pending).toEqual([]);
+    expect((await apl(repo.dir, ["diff"])).stdout).toContain("No changes");
+  });
+});
+
+describe("an origin that needs a password, without a terminal", () => {
+  test(
+    "the environment's GIT_ASKPASS supplies it, but core.askPass isn't run",
+    async () => {
+      await using repo = await createRepo();
+      await using temp = await createTempDir();
+      const asked = join(temp.dir, "asked");
+      const askpass = join(temp.dir, "askpass");
+      await writeScript(askpass, `echo asked >> ${asked}\necho token`);
+      // Answers like a git server whose repo has no branches.
+      using server = Bun.serve({
+        port: 0,
+        fetch: (request) =>
+          request.headers.has("authorization")
+            ? new Response("001e# service=git-upload-pack\n00000000", {
+                headers: { "content-type": "application/x-git-upload-pack-advertisement" },
+              })
+            : new Response("", { status: 401, headers: { "www-authenticate": "Basic" } }),
+      });
+      await git(repo.dir, ["remote", "add", "origin", `http://127.0.0.1:${server.port}/repo.git`]);
+      await git(repo.dir, ["config", "core.askPass", askpass]);
+      await git(repo.dir, ["config", "http.proxy", ""]);
+
+      const withoutHelper = await apl(repo.dir, ["new", "plan", "billing"]);
+      const askedWithoutHelper = await Bun.file(asked).exists();
+      const withHelper = await apl(repo.dir, ["new", "plan", "billing"], {
+        env: { GIT_ASKPASS: askpass },
+      });
+
+      expect(withoutHelper.exitCode).toBe(1);
+      expect(askedWithoutHelper).toBe(false);
+      expect(withHelper).toMatchObject({ exitCode: 0 });
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

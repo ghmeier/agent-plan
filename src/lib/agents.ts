@@ -86,15 +86,17 @@ function codexPath(name: string): string {
  */
 async function writeSettings(file: string, content: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const target = await realpath(file).catch(() => file);
-  const mode = await stat(target).then(
-    (existing) => existing.mode & 0o777,
-    () => 0o600,
-  );
+  const target = await realpath(file).catch(() => null);
+  if (target === null) {
+    // Also creates the file that a link points to.
+    await writeFile(file, content, { mode: 0o600 });
+    return;
+  }
+  const { mode } = await stat(target);
   const temporary = `${target}.${process.pid}.tmp`;
   try {
     await writeFile(temporary, content, { mode: 0o600 });
-    await chmod(temporary, mode);
+    await chmod(temporary, mode & 0o777);
     await rename(temporary, target);
   } catch (err) {
     await rm(temporary, { force: true });
