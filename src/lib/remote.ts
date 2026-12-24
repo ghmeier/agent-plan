@@ -1,7 +1,7 @@
 import { isatty } from "node:tty";
 import { DEFAULT_CONFIG, type PlanConfig } from "../types";
 import { AgentPlanError } from "./errors";
-import { DOCS_ROOT_SUBJECT, execGit, type GitOptions, runGit } from "./git";
+import { DOCS_ROOT_SUBJECT, execGit, FINDER_FILE, type GitOptions, runGit } from "./git";
 
 export function upstreamRef(remote: string, config: PlanConfig): string {
   return `${remote}/${config.branch}`;
@@ -125,6 +125,10 @@ export async function createBranchFromRemote(
  * conflicting files and the steps to resolve them by hand.
  */
 export async function rebaseOntoRemote(storeDir: string, upstream: string): Promise<void> {
+  // Git won't overwrite an untracked file, and a teammate may have published
+  // one of these. The Finder writes it again.
+  await runGit(["clean", "-fxq", "--", `:(glob)**/${FINDER_FILE}`], storeDir);
+
   const rebase = await runGit(["rebase", upstream], storeDir);
   if (rebase.exitCode === 0) return;
 

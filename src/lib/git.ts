@@ -1,5 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { STORE_LINK_NAME } from "../types";
 import { AgentPlanError } from "./errors";
 
 export interface GitResult {
@@ -30,12 +32,23 @@ export interface GitOptions {
    * key, in the terminal or in a window.
    */
   noPrompts?: boolean;
+  /** Lets git use the repo around `cwd` when `cwd` is an `.apl` that isn't the store. */
+  anyFolder?: boolean;
+}
+
+/**
+ * When the store was deleted and `.apl` made again, git would use the code repo
+ * around it, and commit or rebase the user's code. This stops git at `.apl`.
+ */
+function keptInStore(cwd: string): Record<string, string> {
+  if (path.basename(cwd) !== STORE_LINK_NAME) return {};
+  return { GIT_CEILING_DIRECTORIES: path.dirname(cwd) };
 }
 
 /** Written by macOS in every folder that someone opens. */
 export const FINDER_FILE = ".DS_Store";
 
-/** Everything in the store that apl commits. */
+/** The untracked files in the store that apl commits. */
 export const DOCS_PATHSPEC = [".", `:(exclude,glob)**/${FINDER_FILE}`];
 
 /** Runs git in `cwd` and returns its output without throwing on a non-zero exit. */
@@ -44,7 +57,7 @@ export async function runGit(
   cwd: string,
   options: GitOptions = {},
 ): Promise<GitResult> {
-  const { timeoutMs, noPrompts = false } = options;
+  const { timeoutMs, noPrompts = false, anyFolder = false } = options;
   // Its own process group, so that a timeout also ends the ssh or
   // git-remote-https child that git is waiting for. Such a group can't read
   // from the terminal, so it is only for commands that never ask.
@@ -54,6 +67,7 @@ export async function runGit(
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
+      ...(anyFolder ? {} : keptInStore(cwd)),
       ...(noPrompts ? await promptFreeEnvironment(cwd) : {}),
       // apl reads git's messages, which are otherwise in the user's language.
       LC_ALL: "C",

@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { STORE_LINK_NAME } from "../types";
 import { AgentPlanError, NotARepoError } from "./errors";
 import { execGit, runGit } from "./git";
 
@@ -32,7 +33,7 @@ export async function findRepoRoot(startDir?: string): Promise<string> {
 }
 
 const repoRootOf = cachedByKey(async (cwd: string): Promise<string> => {
-  const toplevel = await runGit(["rev-parse", "--show-toplevel"], cwd);
+  const toplevel = await runGit(["rev-parse", "--show-toplevel"], cwd, { anyFolder: true });
   if (toplevel.exitCode !== 0) throw new NotARepoError();
 
   const root = toplevel.stdout.trim();
@@ -50,9 +51,6 @@ export async function realpathSafe(p: string): Promise<string> {
     return p;
   }
 }
-
-/** The name of the symlink to the store that apl keeps in every checkout. */
-export const STORE_LINK_NAME = ".apl";
 
 function repoRelative(repoRoot: string, absolutePath: string): string | null {
   const relative = path.relative(repoRoot, absolutePath);

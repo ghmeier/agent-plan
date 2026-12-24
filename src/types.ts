@@ -4,6 +4,9 @@ export interface PlanConfig {
   remote: string | null;
 }
 
+/** The docs store in the main checkout, and the symlink to it in every other one. */
+export const STORE_LINK_NAME = ".apl";
+
 export const DEFAULT_CONFIG: PlanConfig = {
   branch: "apl",
   remote: "origin",

@@ -406,6 +406,51 @@ describe("files that are in .apl/ before the docs branch", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
+  test(
+    "a file in the place of .apl leaves no branch behind when a command joins origin's docs",
+    async () => {
+      await using remote = await createRemote();
+      await using teammate = await createInitializedRepo();
+      await addOrigin(teammate, remote);
+      await apl(teammate.dir, ["sync"]);
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+      await Bun.write(repo.storeDir, "in the way");
+
+      const refused = await apl(repo.dir, ["ls"]);
+
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr).toContain(`${repo.storeDir} already exists`);
+      expect(await localBranch(repo.dir)).toBe("");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a file that isn't a doc is accepted only when origin's docs have the same bytes",
+    async () => {
+      await using remote = await createRemote();
+      await using teammate = await createInitializedRepo();
+      await addOrigin(teammate, remote);
+      // Not valid UTF-8, so both versions decode to the same text.
+      const published = new Uint8Array([0xff, 0x00]);
+      const changed = new Uint8Array([0xfe, 0x00]);
+      await Bun.write(join(teammate.storeDir, "logo.png"), published);
+      await apl(teammate.dir, ["sync"]);
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+
+      await Bun.write(join(repo.storeDir, "logo.png"), changed);
+      const refused = await apl(repo.dir, ["ls"]);
+      await Bun.write(join(repo.storeDir, "logo.png"), published);
+      const accepted = await apl(repo.dir, ["ls"]);
+
+      expect(refused.stderr).toContain("would publish them: logo.png. ");
+      expect(accepted.exitCode).toBe(0);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
   test("apl's own files are taken in, and the Finder's are neither refused nor published", async () => {
     await using repo = await createRepo();
     await Bun.write(join(repo.storeDir, "config.json"), '{"types": {"adr": {}}}');

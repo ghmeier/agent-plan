@@ -10,21 +10,19 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
-import type { PlanConfig } from "../types";
+import { type PlanConfig, STORE_LINK_NAME } from "../types";
 import { AgentPlanError, NotInitializedError, StorePathOccupiedError } from "./errors";
 import { readTextIfExists } from "./fs";
 import { branchExists, execGit, runGit } from "./git";
 import { warn } from "./output";
-import {
-  getGitCommonDir,
-  getStoreDir,
-  getStoreLink,
-  listWorktrees,
-  realpathSafe,
-  STORE_LINK_NAME,
-} from "./paths";
+import { getGitCommonDir, getStoreDir, getStoreLink, listWorktrees, realpathSafe } from "./paths";
 import { fetchDocsBranch, upstreamRef } from "./remote";
-import { assertNoConflicts, assertOnlyDocsStray, listFilesRecursive } from "./stray-files";
+import {
+  assertNoConflicts,
+  assertOnlyDocsStray,
+  assertStorePathsFree,
+  listFilesRecursive,
+} from "./stray-files";
 
 async function lstatSafe(p: string): Promise<Awaited<ReturnType<typeof lstat>> | null> {
   try {
@@ -69,6 +67,7 @@ async function addStoreWorktree(
     const found = await fetchDocsBranch(repoRoot, config.remote, config).catch(() => false);
     if (!found) throw new NotInitializedError();
     const upstream = upstreamRef(config.remote, config);
+    await assertStorePathsFree(repoRoot);
     await assertOnlyDocsStray(repoRoot, [], upstream);
     await execGit(["branch", config.branch, upstream], repoRoot);
   }
@@ -187,6 +186,36 @@ async function ensureStoreLink(repoRoot: string, storeDir: string): Promise<void
 }
 
 /**
+ * Whether the docs branch is checked out at `storeDir`. Asks git there, because
+ * `git worktree list` still has a store that was deleted, also when a plain
+ * directory has taken its place. Throws when another branch is checked out.
+ */
+async function isStore(repoRoot: string, storeDir: string, branch: string): Promise<boolean> {
+  // A symlink at the store's path, such as one to a store elsewhere, isn't it.
+  if (!(await lstatSafe(storeDir))?.isDirectory()) return false;
+
+  const { stdout } = await runGit(
+    [
+      "rev-parse",
+      "--path-format=absolute",
+      ...["--show-toplevel", "--git-common-dir", "--symbolic-full-name", "HEAD"],
+    ],
+    storeDir,
+  );
+  const [root = "", gitDir = "", head = ""] = stdout.split("\n");
+  if ((await realpathSafe(root)) !== (await realpathSafe(storeDir))) return false;
+  if ((await realpathSafe(gitDir)) !== (await realpathSafe(await getGitCommonDir(repoRoot)))) {
+    return false;
+  }
+  // No branch is checked out in the middle of a rebase.
+  if (head === `refs/heads/${branch}` || (await operationInProgress(storeDir))) return true;
+  throw new AgentPlanError(
+    `${storeDir} is not on the docs branch '${branch}'. ` +
+      `Run 'git -C ${storeDir} switch ${branch}', then run the command again.`,
+  );
+}
+
+/**
  * Ensures the docs store is ready and returns its path: the docs branch
  * checked out at `.apl` in the main checkout, and a `.apl` link to it in
  * every other checkout. Throws NotInitializedError when the branch doesn't exist and
@@ -202,17 +231,7 @@ export async function ensureStore(
 
   await ensureInfoExclude(await getGitCommonDir(repoRoot));
 
-  // Only the parent is resolved, so a symlink sitting at the store path, such
-  // as one to a store elsewhere, doesn't count as the store.
-  const storeInResolvedParent = path.join(
-    await realpathSafe(path.dirname(storeDir)),
-    path.basename(storeDir),
-  );
-  const worktreePaths = await Promise.all(
-    (await listWorktrees(repoRoot)).map((w) => realpathSafe(w.path)),
-  );
-  const existing = await lstatSafe(storeDir);
-  if (!worktreePaths.includes(storeInResolvedParent) || !existing || existing.isSymbolicLink()) {
+  if (!(await isStore(repoRoot, storeDir, config.branch))) {
     await addStoreWorktree(repoRoot, storeDir, config, isInit);
   }
 

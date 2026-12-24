@@ -3,7 +3,7 @@ import path from "node:path";
 import { STORE_CONFIG_FILE, TEMPLATES_DIR } from "./doc-types";
 import { AgentPlanError, StorePathOccupiedError } from "./errors";
 import { readText, readTextIfExists } from "./fs";
-import { FINDER_FILE, runGit } from "./git";
+import { execGit, FINDER_FILE, runGit } from "./git";
 import { getStoreDir, getStoreLink, listWorktrees, realpathSafe } from "./paths";
 import { isDocPath } from "./plan-files";
 
@@ -30,6 +30,22 @@ export async function assertNoStrayFiles(repoRoot: string): Promise<void> {
 
 const MAX_NAMED_FILES = 5;
 
+/** Whether `file` on the `upstream` branch has the same bytes as the file at `absolutePath`. */
+async function isPublished(
+  repoRoot: string,
+  absolutePath: string,
+  upstream: string,
+  file: string,
+): Promise<boolean> {
+  const published = await runGit(
+    ["rev-parse", "--verify", "--quiet", `${upstream}:${file}`],
+    repoRoot,
+  );
+  if (published.exitCode !== 0) return false;
+  const local = await execGit(["hash-object", "--no-filters", "--", absolutePath], repoRoot);
+  return local === published.stdout.trim();
+}
+
 /** Docs, and the files that configure them for the whole team. */
 function belongsInStore(file: string): boolean {
   const { dir, ext } = path.posix.parse(file);
@@ -38,7 +54,8 @@ function belongsInStore(file: string): boolean {
 
 /**
  * Refuses when a checkout has something other than docs in `.apl/`, such as a
- * `.env`, except for `requested`, the files the user asked to store. Also
+ * `.env`, except for `requested`, the files the user asked to store, and files
+ * that are the same at `upstream`. Also
  * refuses docs that couldn't be moved into the store, because of another
  * version of them in another checkout or at `upstream`.
  */
@@ -56,7 +73,15 @@ export async function assertOnlyDocsStray(
       const absolutePath = path.join(directory, file);
       if (requestedPaths.includes(await realpathSafe(absolutePath))) continue;
       const isRegularFile = (await lstat(absolutePath)).isFile();
-      if (!isRegularFile || !belongsInStore(file)) others.push(file);
+      if (isRegularFile && belongsInStore(file)) continue;
+      if (
+        isRegularFile &&
+        upstream &&
+        (await isPublished(repoRoot, absolutePath, upstream, file))
+      ) {
+        continue;
+      }
+      others.push(file);
     }
     if (others.length > 0) {
       const named = others.sort().slice(0, MAX_NAMED_FILES).join(", ");

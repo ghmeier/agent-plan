@@ -40,11 +40,13 @@ async function unstageLargeFiles(storeDir: string): Promise<string[]> {
 }
 
 /**
- * Stages all changes with `git add -A`, stamps updated timestamps into
+ * Stages all changes, except new files that the Finder wrote, stamps updated timestamps into
  * modified markdown files that already have frontmatter, then re-stages them.
  * Returns the staged paths, which are empty when there is nothing to commit.
  */
 async function stageAndStamp(storeDir: string): Promise<string[]> {
+  // Tracked files first, whatever they are: a change left out would stop the next rebase.
+  await execGit(["add", "-u"], storeDir);
   await execGit(["add", "-A", "--", ...DOCS_PATHSPEC], storeDir);
   const addedOrModified = await unstageLargeFiles(storeDir);
 

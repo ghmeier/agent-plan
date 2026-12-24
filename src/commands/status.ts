@@ -1,6 +1,7 @@
+import { basename } from "node:path";
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
-import { DOCS_PATHSPEC, runGit } from "../lib/git";
+import { FINDER_FILE, runGit } from "../lib/git";
 import { colors } from "../lib/output";
 import { findRepoRoot, getStoreLink } from "../lib/paths";
 import { aheadBehind, remoteState, upstreamRef } from "../lib/remote";
@@ -14,7 +15,7 @@ interface PendingFile {
 
 async function pendingFiles(storeDir: string): Promise<PendingFile[]> {
   const { stdout } = await runGit(
-    ["status", "--porcelain", "-z", "--untracked-files=all", "--", ...DOCS_PATHSPEC],
+    ["status", "--porcelain", "-z", "--untracked-files=all"],
     storeDir,
   );
   const entries = stdout.split("\0").filter(Boolean);
@@ -22,7 +23,8 @@ async function pendingFiles(storeDir: string): Promise<PendingFile[]> {
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i] ?? "";
     const status = entry.slice(0, 2);
-    files.push({ path: entry.slice(3), status });
+    const path = entry.slice(3);
+    if (status !== "??" || basename(path) !== FINDER_FILE) files.push({ path, status });
     // A rename's original path follows as its own NUL-separated entry.
     if (status.startsWith("R")) i++;
   }
