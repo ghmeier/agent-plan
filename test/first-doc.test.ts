@@ -557,6 +557,31 @@ describe("sharing docs that started in this clone", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
+  test(
+    "apl init --local that is killed after making the branch leaves docs that stay local",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+      await using temp = await createTempDir();
+      await writeScript(
+        join(temp.dir, "git"),
+        `if [ "$1" = update-ref ]; then ${Bun.which("git")} "$@"; kill -9 $PPID; fi\n` +
+          `exec ${Bun.which("git")} "$@"`,
+      );
+
+      const killed = await apl(repo.dir, ["init", "--local"], {
+        env: { PATH: `${temp.dir}:${process.env.PATH}` },
+      });
+      await apl(repo.dir, ["new", "plan", "billing"]);
+      await apl(repo.dir, ["hook", "stop"]);
+
+      expect(killed.exitCode).not.toBe(0);
+      expect(await git(remote.dir, ["branch", "--list"])).toBe("");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
   test.each([{ command: "share" }, { command: "init" }])(
     "apl $command is refused unless it directly follows apl",
     async ({ command }) => {
