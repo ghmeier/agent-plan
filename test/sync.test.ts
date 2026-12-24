@@ -442,6 +442,99 @@ describe("apl hook", () => {
   );
 });
 
+describe("a stop hook that keeps failing", () => {
+  function endTurn(repo: Repo, sessionId: string) {
+    return apl(repo.dir, ["hook", "stop"], {
+      stdin: JSON.stringify({ session_id: sessionId, hook_event_name: "Stop" }),
+    });
+  }
+
+  async function publish(repo: Repo, file: string, content: string): Promise<void> {
+    await Bun.write(join(repo.storeDir, file), content);
+    const result = await apl(repo.dir, ["sync"]);
+    if (result.exitCode !== 0) throw new Error(`apl sync failed: ${result.stderr}`);
+  }
+
+  async function createConflict(remote: TempDir) {
+    const publisher = await createPublishingRepo(remote);
+    const teammate = await createTeammateRepo(remote);
+    await publish(publisher, "shared.md", "# Publisher's version\n");
+    await Bun.write(join(teammate.storeDir, "shared.md"), "# Teammate's version\n");
+    return { publisher, teammate };
+  }
+
+  test(
+    "an unchanged conflict is reported once per session, even as other docs change",
+    async () => {
+      await using remote = await createRemote();
+      const conflict = await createConflict(remote);
+      await using publisher = conflict.publisher;
+      await using teammate = conflict.teammate;
+
+      const first = await endTurn(teammate, "session-a");
+      const second = await endTurn(teammate, "session-a");
+      await publish(publisher, "unrelated.md", "# Unrelated\n");
+      await Bun.write(join(teammate.storeDir, "draft.md"), "# Draft\n");
+      const afterUnrelatedEdits = await endTurn(teammate, "session-a");
+      const otherSession = await endTurn(teammate, "session-b");
+
+      expect(first.exitCode).toBe(2);
+      expect(first.stderr).toContain("conflict with origin/apl in: shared.md");
+      expect(second).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(afterUnrelatedEdits).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(otherSession.exitCode).toBe(2);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a conflict is reported again when the remote version of the doc changes",
+    async () => {
+      await using remote = await createRemote();
+      const conflict = await createConflict(remote);
+      await using publisher = conflict.publisher;
+      await using teammate = conflict.teammate;
+      await endTurn(teammate, "session-a");
+      await publish(publisher, "shared.md", "# Publisher's second version\n");
+
+      const changed = await endTurn(teammate, "session-a");
+      const unchanged = await endTurn(teammate, "session-a");
+
+      expect(changed.exitCode).toBe(2);
+      expect(changed.stderr).toContain("conflict with origin/apl in: shared.md");
+      expect(unchanged.exitCode).toBe(0);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a rejected push is reported once, and again if it recurs after a successful sync",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createPublishingRepo(remote);
+      const rejectPushes = join(remote.dir, "hooks", "pre-receive");
+      await Bun.write(rejectPushes, "#!/bin/sh\necho rejected at $$ >&2\nexit 1\n");
+      await chmod(rejectPushes, 0o755);
+      await Bun.write(join(repo.storeDir, "draft.md"), "# Draft\n");
+
+      const first = await endTurn(repo, "session-a");
+      const second = await endTurn(repo, "session-a");
+      await chmod(rejectPushes, 0o644);
+      const published = await endTurn(repo, "session-a");
+      await chmod(rejectPushes, 0o755);
+      await Bun.write(join(repo.storeDir, "draft.md"), "# Second draft\n");
+      const recurred = await endTurn(repo, "session-a");
+
+      expect(first.exitCode).toBe(2);
+      expect(first.stderr).toContain("push failed");
+      expect(second.exitCode).toBe(0);
+      expect(published.exitCode).toBe(0);
+      expect(recurred.exitCode).toBe(2);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});
+
 describe("overlapping syncs", () => {
   /** Holds the store lock as if another apl process with `pid` were mid-sync. */
   async function holdStoreLock(repo: Repo, pid: number): Promise<string> {

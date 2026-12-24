@@ -1,13 +1,15 @@
 import { join } from "node:path";
+import { text as readStream } from "node:stream/consumers";
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
 import { readDocTypes } from "../lib/doc-types";
-import { AgentPlanError } from "../lib/errors";
+import { AgentPlanError, SyncError } from "../lib/errors";
 import { parseFrontmatter } from "../lib/frontmatter";
 import { readTextIfExists } from "../lib/fs";
 import { branchExists } from "../lib/git";
 import { currentBranch, currentLinkOfBranch, readRecordedLinks } from "../lib/links";
 import { findRepoRoot } from "../lib/paths";
+import { clearReportedFailures, markReported } from "../lib/reported-failures";
 import { ensureStore } from "../lib/worktree";
 import { findDocs } from "./ls";
 import { pullDocs } from "./pull";
@@ -96,11 +98,27 @@ async function printLinkedDocs(): Promise<void> {
  * next session start, when the pull fails.
  */
 async function stop(): Promise<void> {
+  const sessionId = await readSessionId();
+  const repoRoot = await findRepoRoot();
   try {
     await syncPlans({ ifChanged: true });
+    await clearReportedFailures(repoRoot);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    const fingerprint = err instanceof SyncError ? err.fingerprint : message;
+    if (sessionId && (await markReported(repoRoot, sessionId, fingerprint)) === "already-reported")
+      return;
     throw new AgentPlanError(`apl could not publish doc edits: ${message}`, 2);
+  }
+}
+
+async function readSessionId(): Promise<string | null> {
+  if (process.stdin.isTTY) return null;
+  try {
+    const { session_id } = JSON.parse(await readStream(process.stdin)) as { session_id?: unknown };
+    return typeof session_id === "string" ? session_id : null;
+  } catch {
+    return null;
   }
 }
 
