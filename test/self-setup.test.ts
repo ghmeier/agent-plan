@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, lstat, mkdir, rename, rm, utimes } from "node:fs/promises";
+import { chmod, mkdir, rename, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import {
   addOrigin,
@@ -235,18 +235,52 @@ describe("session start in a new clone", () => {
       await using remote = await createRemote();
       await publishDocs(remote);
       await using repo = await createRepoWithOrigin(remote);
-      await Bun.write(join(repo.storeDir, HANDOFF), "# Stray\n");
+      await Bun.write(repo.storeDir, "in the way");
 
       const failed = await startSession(repo.dir);
 
       expect(failed).toMatchObject({ exitCode: 0, stderr: "" });
       expect(failed.stdout).toMatch(
-        /^apl could not set itself up from origin's docs branch: .*differ from the store's copies: handoff\/search\.md.*\n$/,
+        /^apl could not set itself up from origin's docs branch: .+\n$/,
       );
-      expect((await lstat(repo.storeDir)).isDirectory()).toBe(true);
+      expect(await docsBranch(repo)).toBe("");
 
-      await rm(repo.storeDir, { recursive: true });
+      await rm(repo.storeDir);
       expect((await startSession(repo.dir)).stdout).toBe(SET_UP_LINE + SESSION_OUTPUT);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "files already in .apl/ stay there until someone runs apl init",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using repo = await createRepoWithOrigin(remote);
+      const draft = join(repo.storeDir, "plan", "draft.md");
+      await Bun.write(draft, "# Draft\n");
+
+      const refused = await startSession(repo.dir);
+
+      expect(refused).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(refused.stdout).toContain("already has files. Run 'apl init'");
+      expect(await docsBranch(repo)).toBe("");
+      expect(await Bun.file(draft).exists()).toBe(true);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a branch of code that is also named apl is not taken for docs",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createRepoWithOrigin(remote);
+      await git(repo.dir, ["push", "origin", "HEAD:refs/heads/apl"]);
+
+      expect(await startSession(repo.dir)).toEqual(NOTHING);
+
+      expect(await docsBranch(repo)).toBe("");
+      expect(await Bun.file(join(repo.dir, ".apl")).exists()).toBe(false);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

@@ -113,11 +113,19 @@ export async function branchExists(repoRoot: string, branch: string): Promise<bo
   return exitCode === 0;
 }
 
+const DOCS_ROOT_SUBJECT = "Initialize docs";
+
 /** Creates an empty orphan branch using plumbing commands, without touching the working tree. */
 export async function createOrphanBranch(repoRoot: string, branch: string): Promise<void> {
   const tree = await execGit(["hash-object", "-t", "tree", "/dev/null"], repoRoot);
-  const commit = await execGit(["commit-tree", tree, "-m", "Initialize docs"], repoRoot);
+  const commit = await execGit(["commit-tree", tree, "-m", DOCS_ROOT_SUBJECT], repoRoot);
   await execGit(["update-ref", `refs/heads/${branch}`, commit], repoRoot);
+}
+
+/** Whether `ref` grew from a branch that `createOrphanBranch` made, rather than being code under the same name. */
+export async function isDocsHistory(repoRoot: string, ref: string): Promise<boolean> {
+  const roots = await execGit(["log", "--max-parents=0", "--format=%s", ref], repoRoot);
+  return roots.split("\n").includes(DOCS_ROOT_SUBJECT);
 }
 
 /** Absolute path of a file inside the git directory, as resolved by `git rev-parse --git-path`. */
