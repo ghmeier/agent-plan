@@ -261,6 +261,27 @@ describe("session start in a new clone", () => {
   );
 
   test(
+    "an origin that hangs ends the stop hook, and holds up only the first session start",
+    async () => {
+      await using repo = await createInitializedRepo();
+      await using temp = await createTempDir();
+      const log = await hangOrigin(repo, temp);
+      const limit = { APL_FETCH_TIMEOUT_MS: "500" };
+
+      const stopped = await apl(repo.dir, ["hook", "stop"], { env: limit });
+      const first = await startSession(repo.dir, limit);
+      const callsBefore = await Bun.file(log).text();
+      const second = await startSession(repo.dir, limit);
+
+      expect(stopped.stderr).toContain("git fetch took longer than 0.5s");
+      expect(first.stdout).toContain("could not pull teammates' doc changes: fetch failed");
+      expect(second.stdout).toStartWith("This repo keeps plans");
+      expect(await Bun.file(log).text()).toBe(callsBefore);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
     "a set-up that fails says why in one line and is tried again next time",
     async () => {
       await using remote = await createRemote();
@@ -357,7 +378,7 @@ describe("session start in a new clone", () => {
       await using author = await createRepoWithOrigin(remote);
       await commitCode(author, "second.txt");
       await git(author.dir, ["push", "origin", "main"]);
-      await apl(author.dir, ["init"]);
+      await apl(author.dir, ["init", "--remote", "origin"]);
       await apl(author.dir, ["new", "handoff", "search", "--title", "Search ranking"]);
       await apl(author.dir, ["sync"]);
       await using temp = await createTempDir();

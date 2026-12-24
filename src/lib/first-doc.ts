@@ -22,8 +22,9 @@ import { ensureStore } from "./worktree";
  * history. `validate` checks the request against the types a new store has, so
  * that a mistyped command doesn't leave an empty branch for the next sync to
  * publish. Docs that already lie in `.apl/` are taken in, but anything else
- * there is refused, unless it is one of the `requested` files. Callers hold the
- * store lock, and read `config` while they do.
+ * there is refused, unless it is one of the `requested` files. The new branch
+ * stays in the clone until `apl init --remote`. Callers hold the store
+ * lock, and read `config` while they do.
  */
 export async function ensureStoreForNewDoc(
   repoRoot: string,
@@ -41,19 +42,20 @@ export async function ensureStoreForNewDoc(
   if (remote.kind === "ready" && (await remoteHasDocs(repoRoot, remote.name, config))) {
     const upstream = upstreamRef(remote.name, config);
     await assertOnlyDocsStray(repoRoot, requested, upstream);
-    await execGit(["branch", branch, upstream], repoRoot);
-    return createStore(repoRoot, config, { requested });
+    const joinOrigin = () => execGit(["branch", branch, upstream], repoRoot);
+    return createStore(repoRoot, config, joinOrigin, { requested });
   }
 
   validate(BUILTIN_TYPES);
   await assertOnlyDocsStray(repoRoot, requested, null);
-  await createOrphanBranch(repoRoot, branch);
-  const storeDir = await createStore(repoRoot, config, { requested });
+  const createBranch = () => createOrphanBranch(repoRoot, branch);
+  const storeDir = await createStore(repoRoot, { branch, remote: null }, createBranch, {
+    requested,
+  });
   hint(
-    remote.kind === "ready"
-      ? `Created branch '${branch}' for this repo's first doc. The next sync pushes it to '${remote.name}'; ` +
-          "to keep docs in this clone, run 'apl init --local' first."
-      : `Created branch '${branch}' for this repo's first doc.`,
+    `Created branch '${branch}' for this repo's first doc. Docs stay in this clone, with no backup. ` +
+      "If the user wants to share them with everyone who can read the repo, " +
+      "run 'apl init --remote origin' and 'apl sync'.",
   );
   return storeDir;
 }

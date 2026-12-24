@@ -80,7 +80,7 @@ export async function assertOnlyDocsIn(
   const named = others.sort().slice(0, MAX_NAMED_FILES).join(", ");
   const hidden = others.length - MAX_NAMED_FILES;
   throw new AgentPlanError(
-    `${directory} has files that are not docs, and the next sync would publish them: ` +
+    `${directory} has files that are not docs, and syncing would publish them: ` +
       `${named}${hidden > 0 ? ` and ${hidden} more` : ""}. Move them somewhere else, ` +
       `or run 'apl init' in ${path.dirname(directory)} to store them with the docs.`,
   );

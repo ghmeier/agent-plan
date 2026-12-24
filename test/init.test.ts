@@ -109,6 +109,21 @@ describe("apl init", () => {
     expect((await apl(repo.dir, ["show", "notes.md", "--raw"])).stdout).toBe("my notes");
   });
 
+  test("init without a choice takes in files, and publishes them only once a remote is chosen", async () => {
+    await using remote = await createRemote();
+    await using repo = await createRepo();
+    await addOrigin(repo, remote);
+    await Bun.write(join(repo.storeDir, ".env"), "secret");
+
+    await apl(repo.dir, ["init"]);
+    await apl(repo.dir, ["hook", "stop"]);
+
+    expect(await git(remote.dir, ["branch", "--list"])).toBe("");
+    await apl(repo.dir, ["init", "--remote", "origin"]);
+    await apl(repo.dir, ["sync"]);
+    expect(await git(remote.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe(".env");
+  });
+
   test(
     "init leaves an existing .apl directory alone when its files differ from the docs branch",
     async () => {
