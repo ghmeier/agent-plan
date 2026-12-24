@@ -103,6 +103,25 @@ describe("multiple checkouts of one repo", () => {
     expect(await lstat(join(repo.storeDir, ".apl")).catch(() => null)).toBeNull();
   });
 
+  test("a store that git was killed in while checking it out is not committed", async () => {
+    await using repo = await createInitializedRepo();
+    await addPlan(repo, "plan.md", "# Plan\n");
+    await apl(repo.dir, ["commit"]);
+    const head = await git(repo.dir, ["rev-parse", "apl"]);
+    const gitDir = await git(repo.storeDir, ["rev-parse", "--absolute-git-dir"]);
+    await rm(join(gitDir, "index"));
+    await Bun.write(join(gitDir, "locked"), "initializing");
+    await rm(join(repo.storeDir, "plan.md"));
+
+    const refused = await apl(repo.dir, ["commit"]);
+    const [, advice = ""] = refused.stderr.match(/'git (worktree remove [^']+)'/) ?? [];
+    await git(repo.dir, advice.split(" "));
+
+    expect(refused.exitCode).toBe(1);
+    expect(await git(repo.dir, ["rev-parse", "apl"])).toBe(head);
+    expect((await apl(repo.dir, ["ls", "--short"])).stdout).toBe("plan.md\n");
+  });
+
   test("a store deleted by hand is recreated from the docs branch", async () => {
     await using repo = await createInitializedRepo();
     await addPlan(repo, "plan.md", "# Plan\n");

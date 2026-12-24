@@ -13,7 +13,7 @@ import path from "node:path";
 import { type PlanConfig, STORE_LINK_NAME } from "../types";
 import { AgentPlanError, NotInitializedError, StorePathOccupiedError } from "./errors";
 import { readTextIfExists } from "./fs";
-import { branchExists, execGit, runGit } from "./git";
+import { branchExists, execGit, gitPath, runGit } from "./git";
 import { warn } from "./output";
 import { getGitCommonDir, getStoreDir, getStoreLink, listWorktrees, realpathSafe } from "./paths";
 import { fetchDocsBranch, upstreamRef } from "./remote";
@@ -242,6 +242,20 @@ async function isStore(repoRoot: string, storeDir: string, branch: string): Prom
 }
 
 /**
+ * Git writes the index last when it checks the docs out. Without one, because
+ * git was killed, every doc looks deleted, and a sync would delete them on the
+ * remote.
+ */
+async function assertCheckedOut(storeDir: string): Promise<void> {
+  if (await pathExists(await gitPath(storeDir, "index"))) return;
+  throw new AgentPlanError(
+    `Git has not finished checking the docs out in ${storeDir}. If no apl command is running, ` +
+      `move files you added there somewhere else, run 'git worktree remove -f -f ${storeDir}', ` +
+      "and run the command again.",
+  );
+}
+
+/**
  * Ensures the docs store is ready and returns its path: the docs branch
  * checked out at `.apl` in the main checkout, and a `.apl` link to it in
  * every other checkout. Throws NotInitializedError when the branch doesn't exist and
@@ -259,6 +273,7 @@ export async function ensureStore(
   if (!(await isStore(repoRoot, storeDir, config.branch))) {
     await addStoreWorktree(repoRoot, storeDir, config, options);
   }
+  await assertCheckedOut(storeDir);
 
   await ensureStoreLink(repoRoot, storeDir, config, options);
   return storeDir;
