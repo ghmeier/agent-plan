@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
 import { AgentPlanError, SyncError } from "../lib/errors";
-import { runGit, SKIP_CODE_HOOKS } from "../lib/git";
+import { type GitOptions, runGit, SKIP_CODE_HOOKS } from "../lib/git";
 import { withStoreLock } from "../lib/lock";
 import { info, success } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
@@ -15,12 +15,15 @@ import {
   upstreamRef,
 } from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
+import type { PlanConfig } from "../types";
 import { commitPlans } from "./commit";
 
 export interface SyncOptions {
   cwd?: string;
   /** Skip the network entirely when there's nothing local to publish. */
   ifChanged?: boolean;
+  /** Limits on the fetch and the push. */
+  network?: GitOptions;
 }
 
 /**
@@ -57,25 +60,37 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
       return;
     }
 
-    if (await fetchDocsBranch(repoRoot, remote, config)) {
-      await rebaseOntoRemote(storeDir, upstream);
-    }
-
-    const push = await runGit(
-      ["push", SKIP_CODE_HOOKS, remote, `refs/heads/${config.branch}:refs/heads/${config.branch}`],
-      repoRoot,
-    );
-    if (push.exitCode !== 0) {
-      throw new SyncError(
-        `push failed: ${push.stderr.trim()}\n` +
-          `If you can't push to '${remote}', keep docs in this repo with 'apl init --local', ` +
-          "or sync with a remote you own with 'apl init --remote <name>'.",
-        "push failed",
-      );
-    }
+    await publishBranch(repoRoot, storeDir, remote, config, {
+      network: options.network,
+      pushAdvice:
+        `If you can't push to '${remote}', keep docs in this repo with 'apl init --local', ` +
+        "or sync with a remote you own with 'apl init --remote <name>'.",
+    });
 
     success(`Synced docs with ${remote}`);
   });
+}
+
+/** Rebases the committed docs onto the remote's, and pushes them. */
+export async function publishBranch(
+  repoRoot: string,
+  storeDir: string,
+  remote: string,
+  config: PlanConfig,
+  options: { network?: GitOptions; pushAdvice: string; retry?: string },
+): Promise<void> {
+  if (await fetchDocsBranch(repoRoot, remote, config, options.network)) {
+    await rebaseOntoRemote(storeDir, upstreamRef(remote, config), options.retry);
+  }
+
+  const push = await runGit(
+    ["push", SKIP_CODE_HOOKS, remote, `refs/heads/${config.branch}:refs/heads/${config.branch}`],
+    repoRoot,
+    options.network,
+  );
+  if (push.exitCode !== 0) {
+    throw new SyncError(`push failed: ${push.stderr.trim()}\n${options.pushAdvice}`, "push failed");
+  }
 }
 
 /** Why `sync` or `pull` has nothing to talk to. */

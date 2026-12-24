@@ -29,7 +29,8 @@ apl setup
 
 It installs the plugin in Claude Code and Codex, whichever you have, which teaches them to use `apl` and syncs docs after
 each turn. It also asks whether each may run `apl` without your permission. Codex needs that, because its sandbox
-otherwise blocks `apl` from committing and syncing docs. Then start a new session. Codex asks you to review the plugin's
+otherwise blocks `apl` from committing and syncing docs. They still ask you before `apl share` and `apl init`, which can
+publish docs. Then start a new session. Codex asks you to review the plugin's
 hooks first.
 
 In a script, such as a cloud environment's setup script, run `apl setup --yes`. If something does not work,
@@ -37,10 +38,17 @@ In a script, such as a cloud environment's setup script, run `apl setup --yes`. 
 
 ## Set up a repository
 
-There's nothing to do. The first doc you or an agent creates starts the `apl` branch, and the next sync pushes it to
-`origin`. In a clone of a repository that already has docs, the plugin brings them in when the first session starts.
+There's nothing to do. The first doc you or an agent creates starts the `apl` branch, which stays in your clone, with no
+backup, until you share it. Everyone who can read the repository can then read the docs:
 
-Run `apl init` only to keep a clone's docs somewhere else, or to set up before there is a doc:
+```bash
+apl share                 # sync docs with origin from now on
+apl share --remote mine   # or with another git remote
+```
+
+In a clone of a repository that already has docs, the plugin brings them in when the first session starts, and they sync.
+
+Run `apl init` only to choose where docs are kept before there is a doc:
 
 ```bash
 apl init                  # sync docs with origin
@@ -63,6 +71,7 @@ apl log plan/auth-rewrite.md -m "Kept session cookies"  # record a note without 
 apl log plan/auth-rewrite.md                            # read its notes
 apl link plan/auth-rewrite.md --branch auth-rewrite     # link it to a code branch
 apl links                                               # list links
+apl share                                               # start syncing docs with origin
 apl sync                                                # commit, pull, and push docs
 ```
 

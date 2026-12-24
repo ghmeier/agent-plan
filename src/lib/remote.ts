@@ -39,8 +39,41 @@ export function missingRemoteMessage(name: string): string {
 
 const FETCH_TIMEOUT_MS = Number(process.env.APL_FETCH_TIMEOUT_MS) || 45_000;
 
-/** For a fetch that holds the store lock while nobody can answer git's questions. */
+/** For a fetch or push that holds the store lock while nobody can answer git's questions. */
 export const UNATTENDED_FETCH: GitOptions = { timeoutMs: FETCH_TIMEOUT_MS, noPrompts: true };
+
+/** For the network at session start, which the session waits for. */
+export const SESSION_NETWORK: GitOptions = {
+  timeoutMs: Math.min(5_000, FETCH_TIMEOUT_MS),
+  noPrompts: true,
+};
+
+const NO_ANSWER =
+  /took longer than|Could not resolve (?:host|hostname|proxy)|Failed to connect|Couldn't connect|unable to connect to |unable to look up |(?:Connection|Operation|Resolving) timed out|Connection (?:refused|reset)|Network is unreachable|No route to host|Empty reply from server|kex_exchange_identification/;
+
+/** Whether git failed because the remote never answered, rather than because it said no. */
+export function didNotAnswer(failure: string): boolean {
+  return NO_ANSWER.test(failure);
+}
+
+/** Removes the user name and password or token from any URL in `text`. */
+export function withoutCredentials(text: string): string {
+  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/'"]+@/gi, "$1");
+}
+
+/** Throws when `name` isn't a remote of the repo. `command` is what to run once it is. */
+export async function assertRemoteExists(
+  repoRoot: string,
+  name: string,
+  command: string,
+): Promise<void> {
+  if (await remoteExists(repoRoot, name)) return;
+  const shown = withoutCredentials(name);
+  throw new AgentPlanError(
+    `Remote '${shown}' does not exist. Add it with 'git remote add ${shown} <url>', ` +
+      `then run '${withoutCredentials(command)}' again.`,
+  );
+}
 
 /** For a fetch by a command that a person may have typed. APL_FETCH_TIMEOUT_MS overrides the limit. */
 export const COMMAND_FETCH: GitOptions = {
@@ -124,7 +157,11 @@ export async function createBranchFromRemote(
  * is aborted, so the store is never left mid-rebase, and the error names the
  * conflicting files and the steps to resolve them by hand.
  */
-export async function rebaseOntoRemote(storeDir: string, upstream: string): Promise<void> {
+export async function rebaseOntoRemote(
+  storeDir: string,
+  upstream: string,
+  retry = "apl sync",
+): Promise<void> {
   // Git won't overwrite an untracked file, and a teammate may have published
   // one of these. The Finder writes it again.
   await runGit(["clean", "-fxq", "--", `:(glob)**/${FINDER_FILE}`], storeDir);
@@ -146,7 +183,7 @@ export async function rebaseOntoRemote(storeDir: string, upstream: string): Prom
       "Nothing was pushed and your local commits are unchanged. To resolve: " +
       `run 'git -C ${storeDir} rebase ${upstream}', fix the conflicts, ` +
       `'git -C ${storeDir} add' the files, 'git -C ${storeDir} rebase --continue', ` +
-      "then 'apl sync' again.",
+      `then '${retry}' again.`,
     conflictingBlobs.stdout,
   );
 }

@@ -13,7 +13,13 @@ import {
 
 const PLUGIN = "agent-plan@agent-plan";
 const CLAUDE_RULE = "Bash(apl:*)";
-const CODEX_RULE = 'prefix_rule(pattern=["apl"], decision="allow")\n';
+const CLAUDE_ASK_RULES = ["Bash(apl share:*)", "Bash(apl init:*)"];
+const CODEX_ALLOW_RULE = 'prefix_rule(pattern=["apl"], decision="allow")\n';
+const CODEX_ASK_RULES = ["share", "init"]
+  .map((command) => `prefix_rule(pattern=["apl", "${command}"], decision="prompt")\n`)
+  .join("");
+const CODEX_RULES_ADDED = CODEX_ASK_RULES + CODEX_ALLOW_RULE;
+const ASK_LIST = `"ask": ["${CLAUDE_ASK_RULES.join('", "')}"]`;
 const CLAUDE_SETTINGS = ".claude/settings.json";
 const CODEX_CONFIG = ".codex/config.toml";
 const CODEX_RULES = ".codex/rules/default.rules";
@@ -113,9 +119,9 @@ Start a new Codex session, and approve the plugin's hooks when Codex asks.
     ]);
     expect(JSON.parse((await machine.read(CLAUDE_SETTINGS)) ?? "")).toEqual({
       enabledPlugins: { [PLUGIN]: true },
-      permissions: { allow: [CLAUDE_RULE] },
+      permissions: { ask: CLAUDE_ASK_RULES, allow: [CLAUDE_RULE] },
     });
-    expect(await machine.read(CODEX_RULES)).toBe(CODEX_RULE);
+    expect(await machine.read(CODEX_RULES)).toBe(CODEX_RULES_ADDED);
   });
 
   test("a second run changes nothing", async () => {
@@ -194,7 +200,7 @@ Run apl setup to fix what is missing.
     await aplInTerminal(machine.dir, ["setup"], typed, machine.options);
 
     expect((await machine.read(CLAUDE_SETTINGS))?.includes(CLAUDE_RULE)).toBe(claude);
-    expect((await machine.read(CODEX_RULES)) === CODEX_RULE).toBe(codex);
+    expect((await machine.read(CODEX_RULES)) === CODEX_RULES_ADDED).toBe(codex);
   });
 
   test("without claude or codex it fails and says so", async () => {
@@ -222,7 +228,7 @@ Run apl setup to fix what is missing.
     expect(result.stdout).toContain(
       "  ✗ claude plugin marketplace add ghmeier/agent-plan failed: could not reach github.com\nCodex\n  ✓ The plugin is installed.\n",
     );
-    expect(await machine.read(CODEX_RULES)).toBe(CODEX_RULE);
+    expect(await machine.read(CODEX_RULES)).toBe(CODEX_RULES_ADDED);
   });
 
   test("a plugin that the user turned off stays off", async () => {
@@ -252,7 +258,7 @@ Run apl setup to fix what is missing.
 
     expect(result.exitCode).toBe(0);
     expect(await machine.read("claude-settings/settings.json")).toContain(CLAUDE_RULE);
-    expect(await machine.read("codex-settings/rules/default.rules")).toBe(CODEX_RULE);
+    expect(await machine.read("codex-settings/rules/default.rules")).toBe(CODEX_RULES_ADDED);
   });
 });
 
@@ -261,27 +267,27 @@ describe("the user's own settings", () => {
     {
       layout: "tabs, other rules, and text that JSON.parse would change",
       before: `{\n\t"b": 12345678901234567890,\n\t"10": "\\u00e9 ]}, \\"",\n\t"1": 1.0,\n\t"permissions": {\n\t\t"allow": [\n\t\t\t"Bash(a && b)"\n\t\t],\n\t\t"deny": ["Read(.env)"]\n\t},\n\t"enabledPlugins": {"${PLUGIN}": true}\n}`,
-      after: `{\n\t"b": 12345678901234567890,\n\t"10": "\\u00e9 ]}, \\"",\n\t"1": 1.0,\n\t"permissions": {\n\t\t"allow": [\n\t\t\t"Bash(a && b)",\n\t\t\t"${CLAUDE_RULE}"\n\t\t],\n\t\t"deny": ["Read(.env)"]\n\t},\n\t"enabledPlugins": {"${PLUGIN}": true}\n}`,
+      after: `{\n\t"b": 12345678901234567890,\n\t"10": "\\u00e9 ]}, \\"",\n\t"1": 1.0,\n\t"permissions": {\n\t\t"allow": [\n\t\t\t"Bash(a && b)",\n\t\t\t"${CLAUDE_RULE}"\n\t\t],\n\t\t"deny": ["Read(.env)"],\n\t\t"ask": [\n\t\t\t"Bash(apl share:*)",\n\t\t\t"Bash(apl init:*)"\n\t\t]\n\t},\n\t"enabledPlugins": {"${PLUGIN}": true}\n}`,
     },
     {
       layout: "no permissions",
       before: `{\n  "enabledPlugins": {\n    "${PLUGIN}": true\n  }\n}\n`,
-      after: `{\n  "enabledPlugins": {\n    "${PLUGIN}": true\n  },\n  "permissions": {\n    "allow": [\n      "${CLAUDE_RULE}"\n    ]\n  }\n}\n`,
+      after: `{\n  "enabledPlugins": {\n    "${PLUGIN}": true\n  },\n  "permissions": {\n    "ask": [\n      "Bash(apl share:*)",\n      "Bash(apl init:*)"\n    ],\n    "allow": [\n      "${CLAUDE_RULE}"\n    ]\n  }\n}\n`,
     },
     {
       layout: "permissions without an allow list",
       before: `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"deny": []}}`,
-      after: `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"deny": [], "allow": ["${CLAUDE_RULE}"]}}`,
+      after: `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"deny": [], ${ASK_LIST}, "allow": ["${CLAUDE_RULE}"]}}`,
     },
     {
       layout: "an empty allow list",
       before: `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": []}}`,
-      after: `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["${CLAUDE_RULE}"]}}`,
+      after: `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["${CLAUDE_RULE}"], ${ASK_LIST}}}`,
     },
     {
       layout: "a repeated name, of which the last one counts",
       before: `{"permissions": {"allow": ["Read"]}, "enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["Edit"]}}`,
-      after: `{"permissions": {"allow": ["Read"]}, "enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["Edit", "${CLAUDE_RULE}"]}}`,
+      after: `{"permissions": {"allow": ["Read"]}, "enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["Edit", "${CLAUDE_RULE}"], ${ASK_LIST}}}`,
     },
   ])("Claude Code's settings keep every character: $layout", async ({ before, after }) => {
     await using machine = await createMachine({ claude: INSTALLS_IN_CLAUDE });
@@ -318,7 +324,7 @@ describe("the user's own settings", () => {
 
     await setup(machine, "--yes");
 
-    expect(await machine.read("dotfiles/rules")).toBe(CODEX_RULE);
+    expect(await machine.read("dotfiles/rules")).toBe(CODEX_RULES_ADDED);
   });
 
   test("Codex's other rules are kept, also without a final newline", async () => {
@@ -328,7 +334,7 @@ describe("the user's own settings", () => {
 
     await setup(machine, "--yes");
 
-    expect(await machine.read(CODEX_RULES)).toBe(`${existing}\n${CODEX_RULE}`);
+    expect(await machine.read(CODEX_RULES)).toBe(`${existing}\n${CODEX_RULES_ADDED}`);
   });
 
   test.each([
@@ -356,7 +362,7 @@ describe("the user's own settings", () => {
   test("a rule of the user's that asks about apl or forbids it is respected", async () => {
     await using machine = await machineWithBothAgents();
     const settings = `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"ask": ["Bash(apl *)"], "allow": ["Bash"]}}`;
-    const rules = `prefix_rule(pattern=["apl"], decision="forbidden")\n${CODEX_RULE}`;
+    const rules = `prefix_rule(pattern=["apl"], decision="forbidden")\n${CODEX_ALLOW_RULE}`;
     await machine.write(CLAUDE_SETTINGS, settings);
     await machine.write(CODEX_RULES, rules);
 
@@ -365,6 +371,66 @@ describe("the user's own settings", () => {
     expect(result.stdout).not.toContain("It may run apl without asking you.");
     expect(await machine.read(CLAUDE_SETTINGS)).toBe(settings);
     expect(await machine.read(CODEX_RULES)).toBe(rules);
+  });
+});
+
+describe("asking before apl share and apl init", () => {
+  const ALLOWED_SETTINGS = `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["${CLAUDE_RULE}"]}}`;
+
+  async function machineThatAllowsApl(): Promise<Machine> {
+    const machine = await machineWithBothAgents();
+    await machine.write(CLAUDE_SETTINGS, ALLOWED_SETTINGS);
+    await machine.write(CODEX_CONFIG, CODEX_WITH_PLUGIN);
+    await machine.write(CODEX_RULES, CODEX_ALLOW_RULE);
+    return machine;
+  }
+
+  test("--check reports agents that run them without asking, and changes nothing", async () => {
+    await using machine = await machineThatAllowsApl();
+
+    const result = await setup(machine, "--check");
+
+    expect(result.exitCode).toBe(1);
+    expect(
+      result.stdout.match(/✗ It may run apl share and apl init without asking you/g),
+    ).toHaveLength(2);
+    expect(await machine.read(CLAUDE_SETTINGS)).toBe(ALLOWED_SETTINGS);
+    expect(await machine.read(CODEX_RULES)).toBe(CODEX_ALLOW_RULE);
+  });
+
+  test("setup adds the rules to an existing permission without a question", async () => {
+    await using machine = await machineThatAllowsApl();
+
+    const result = await apl(machine.dir, ["setup"], machine.options);
+    const check = await setup(machine, "--check");
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse((await machine.read(CLAUDE_SETTINGS)) ?? "").permissions).toEqual({
+      allow: [CLAUDE_RULE],
+      ask: CLAUDE_ASK_RULES,
+    });
+    expect(await machine.read(CODEX_RULES)).toBe(CODEX_ALLOW_RULE + CODEX_ASK_RULES);
+    expect(check.exitCode).toBe(0);
+  });
+
+  test("the user's own rule about one of them is left as it is", async () => {
+    await using machine = await machineThatAllowsApl();
+    const rules = `${CODEX_ALLOW_RULE}prefix_rule(pattern=["apl", "init"], decision="allow")\n`;
+    await machine.write(
+      CLAUDE_SETTINGS,
+      `{"enabledPlugins": {"${PLUGIN}": true}, "permissions": {"allow": ["${CLAUDE_RULE}", "Bash(apl init:*)"]}}`,
+    );
+    await machine.write(CODEX_RULES, rules);
+
+    const result = await setup(machine, "--yes");
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse((await machine.read(CLAUDE_SETTINGS)) ?? "").permissions.ask).toEqual([
+      "Bash(apl share:*)",
+    ]);
+    expect(await machine.read(CODEX_RULES)).toBe(
+      `${rules}prefix_rule(pattern=["apl", "share"], decision="prompt")\n`,
+    );
   });
 });
 

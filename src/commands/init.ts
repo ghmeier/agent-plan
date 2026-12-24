@@ -7,6 +7,7 @@ import { withStoreLock } from "../lib/lock";
 import { info, success, warn } from "../lib/output";
 import { findRepoRoot, getStoreDir } from "../lib/paths";
 import {
+  assertRemoteExists,
   createBranchFromRemote,
   missingRemoteMessage,
   remoteExists,
@@ -31,11 +32,8 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
   if (options.local && options.remote !== undefined) {
     throw new AgentPlanError("Choose either --local or --remote, not both.");
   }
-  if (options.remote !== undefined && !(await remoteExists(repoRoot, options.remote))) {
-    throw new AgentPlanError(
-      `Remote '${options.remote}' does not exist. Add it with ` +
-        `'git remote add ${options.remote} <url>', then run 'apl init --remote ${options.remote}' again.`,
-    );
+  if (options.remote !== undefined) {
+    await assertRemoteExists(repoRoot, options.remote, `apl init --remote ${options.remote}`);
   }
 
   const existingConfig = await readConfig(repoRoot);

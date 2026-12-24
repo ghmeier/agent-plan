@@ -7,10 +7,11 @@ import { readDocTypes } from "../lib/doc-types";
 import { AgentPlanError, SyncError } from "../lib/errors";
 import { parseFrontmatter } from "../lib/frontmatter";
 import { readTextIfExists } from "../lib/fs";
-import { branchExists, type GitOptions } from "../lib/git";
+import { branchExists } from "../lib/git";
 import { currentBranch, currentLinkOfBranch, readRecordedLinks } from "../lib/links";
 import { findRepoRoot, getGitCommonDir } from "../lib/paths";
-import { UNATTENDED_FETCH } from "../lib/remote";
+import { isRemembered, remember } from "../lib/remembered-remotes";
+import { didNotAnswer, remoteState, SESSION_NETWORK, UNATTENDED_FETCH } from "../lib/remote";
 import { clearReportedFailures, markReported } from "../lib/reported-failures";
 import { findCloneToSetUp, setUpFromOrigin } from "../lib/self-setup";
 import { ensureStore } from "../lib/worktree";
@@ -58,6 +59,26 @@ async function setUpNewClone(
 }
 
 /**
+ * Pulls, unless the remote didn't answer a session start a short while ago:
+ * each session would otherwise wait for the time limit again.
+ */
+async function pullAtSessionStart(): Promise<void> {
+  const repoRoot = await findRepoRoot();
+  const state = await remoteState(repoRoot, await readConfig(repoRoot));
+  const remote = state.kind === "ready" ? state.name : null;
+  if (remote && (await isRemembered(repoRoot, remote, "remote-not-answering"))) return;
+  try {
+    await pullDocs({ quiet: true, fetch: SESSION_NETWORK });
+  } catch (err) {
+    const isFetch = err instanceof SyncError && err.fingerprint === "fetch failed";
+    if (remote && isFetch && didNotAnswer(err.message)) {
+      await remember(repoRoot, remote, "remote-not-answering");
+    }
+    throw err;
+  }
+}
+
+/**
  * Brings in teammates' docs and prints a pointer to the plugin's skill and
  * the open handoffs, which Claude Code and Codex add to the session's context. Without
  * the pointer, agents that see `.apl/` mentioned elsewhere learn the CLI from
@@ -65,9 +86,9 @@ async function setUpNewClone(
  * that output rather than failing the hook, so the session still starts with
  * the list.
  */
-async function printDocsContext(print: Print, options: { fetch?: GitOptions }): Promise<void> {
+async function printDocsContext(print: Print): Promise<void> {
   try {
-    await pullDocs({ quiet: true, fetch: options.fetch });
+    await pullAtSessionStart();
   } catch (err) {
     const message = err instanceof AgentPlanError ? err.message : String(err);
     print(`apl could not pull teammates' doc changes: ${message}`);
@@ -129,7 +150,7 @@ async function printLinkedDocs(print: Print): Promise<void> {
 async function publishDocs(sessionId: string | null): Promise<void> {
   const repoRoot = await findRepoRoot();
   try {
-    await syncPlans({ ifChanged: true });
+    await syncPlans({ ifChanged: true, network: UNATTENDED_FETCH });
     await clearReportedFailures(repoRoot);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -213,7 +234,7 @@ async function sessionStart(): Promise<void> {
 async function startIn(cloneToSetUp: string | null, print: Print): Promise<void> {
   const setUp = cloneToSetUp === null ? "not needed" : await setUpNewClone(cloneToSetUp, print);
   if (setUp === "failed" || !(await docsEnabledHere())) return;
-  await printDocsContext(print, { fetch: setUp === "done" ? UNATTENDED_FETCH : undefined });
+  await printDocsContext(print);
   await printLinkedDocs(print);
 }
 

@@ -1,18 +1,21 @@
-import { createHash } from "node:crypto";
-import { mkdir, stat, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { DEFAULT_CONFIG } from "../types";
-import { fileExists, readTextIfExists } from "./fs";
+import { fileExists } from "./fs";
 import { branchExists, execGit, runGit } from "./git";
 import { withStoreLock } from "./lock";
 import { createStore } from "./new-store";
 import { findRepoRoot, getConfigPath, getGitCommonDir } from "./paths";
-import { fetchDocsBranch, isDocsHistory, UNATTENDED_FETCH, upstreamRef } from "./remote";
+import { isRemembered, remember } from "./remembered-remotes";
+import {
+  didNotAnswer,
+  fetchDocsBranch,
+  isDocsHistory,
+  SESSION_NETWORK,
+  UNATTENDED_FETCH,
+  upstreamRef,
+} from "./remote";
 import { assertNoStrayFiles, assertStorePathsFree } from "./stray-files";
 
 const REMOTE = "origin";
-const CHECK_TIMEOUT_MS = 5_000;
-const REMEMBER_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Returns the root of the checkout at `directory` when nobody has set up docs
@@ -38,8 +41,12 @@ export async function setUpFromOrigin(repoRoot: string): Promise<boolean> {
   return withStoreLock(repoRoot, async () => {
     // Another session may have set the clone up while this one waited.
     if (!(await isNewClone(repoRoot))) return false;
-    if (!(await fetchedDocs(repoRoot))) {
-      await rememberNoDocs(repoRoot);
+    const found = await fetchedDocs(repoRoot).catch(async (err: Error) => {
+      if (didNotAnswer(err.message)) await remember(repoRoot, REMOTE, "remote-not-answering");
+      throw err;
+    });
+    if (!found) {
+      await remember(repoRoot, REMOTE, "origin-without-docs");
       return false;
     }
     await assertStorePathsFree(repoRoot);
@@ -58,43 +65,26 @@ async function isNewClone(repoRoot: string): Promise<boolean> {
 
 /**
  * Asks origin for the docs branch. The plugin runs this in every repo, so a
- * "no" is remembered for a day, together with a hash of the URL that gave it. A failure
- * to ask isn't remembered.
+ * "no" is remembered for a day, together with a hash of the URL that gave it,
+ * and no answer at all for a few minutes. Other failures to ask aren't.
  */
 async function originHasDocs(repoRoot: string): Promise<boolean> {
-  const origin = await originId(repoRoot);
-  const memory = await getMemoryPath(repoRoot);
-  if ((await readTextIfExists(memory)) === origin) {
-    const { mtimeMs } = await stat(memory);
-    if (Date.now() - mtimeMs < REMEMBER_MS) return false;
-  }
+  if (await isRemembered(repoRoot, REMOTE, "origin-without-docs")) return false;
+  if (await isRemembered(repoRoot, REMOTE, "remote-not-answering")) return false;
 
-  const { exitCode, stdout } = await runGit(
+  const { exitCode, stdout, stderr } = await runGit(
     ["ls-remote", REMOTE, `refs/heads/${DEFAULT_CONFIG.branch}`],
     repoRoot,
-    { timeoutMs: CHECK_TIMEOUT_MS, noPrompts: true },
+    SESSION_NETWORK,
   );
-  if (exitCode !== 0) return false;
+  if (exitCode !== 0) {
+    if (didNotAnswer(stderr)) await remember(repoRoot, REMOTE, "remote-not-answering");
+    return false;
+  }
   if (stdout.trim() !== "") return true;
 
-  await rememberNoDocs(repoRoot);
+  await remember(repoRoot, REMOTE, "origin-without-docs");
   return false;
-}
-
-/** Hashed because the URL can hold a token. Read from config because `git remote get-url` can add one. */
-async function originId(repoRoot: string): Promise<string> {
-  const url = await execGit(["config", "--get", `remote.${REMOTE}.url`], repoRoot);
-  return createHash("sha256").update(url).digest("hex");
-}
-
-async function getMemoryPath(repoRoot: string): Promise<string> {
-  return path.join(await getGitCommonDir(repoRoot), "agent-plan", "origin-without-docs");
-}
-
-async function rememberNoDocs(repoRoot: string): Promise<void> {
-  const memory = await getMemoryPath(repoRoot);
-  await mkdir(path.dirname(memory), { recursive: true });
-  await writeFile(memory, await originId(repoRoot));
 }
 
 /** Fetches origin's docs branch. Returns false when that branch holds something else, such as code. */

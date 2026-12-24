@@ -1,9 +1,11 @@
 import type { PlanConfig } from "../types";
 import { BUILTIN_TYPES, type DocType } from "./doc-types";
 import { AgentPlanError } from "./errors";
+import { fileExists } from "./fs";
 import { branchExists, createOrphanBranch, execGit } from "./git";
 import { createStore } from "./new-store";
 import { hint } from "./output";
+import { getConfigPath, getGitCommonDir } from "./paths";
 import {
   COMMAND_FETCH,
   fetchDocsBranch,
@@ -22,8 +24,9 @@ import { ensureStore } from "./worktree";
  * history. `validate` checks the request against the types a new store has, so
  * that a mistyped command doesn't leave an empty branch for the next sync to
  * publish. Docs that already lie in `.apl/` are taken in, but anything else
- * there is refused, unless it is one of the `requested` files. Callers hold the
- * store lock, and read `config` while they do.
+ * there is refused, unless it is one of the `requested` files. Docs that start
+ * here stay in the clone until someone shares them, unless `apl init` chose a
+ * remote. Callers hold the store lock, and read `config` while they do.
  */
 export async function ensureStoreForNewDoc(
   repoRoot: string,
@@ -47,15 +50,31 @@ export async function ensureStoreForNewDoc(
 
   validate(BUILTIN_TYPES);
   await assertOnlyDocsStray(repoRoot, requested, null);
+  const chosen = await fileExists(getConfigPath(await getGitCommonDir(repoRoot)));
   await createOrphanBranch(repoRoot, branch);
-  const storeDir = await createStore(repoRoot, config, { requested });
-  hint(
-    remote.kind === "ready"
-      ? `Created branch '${branch}' for this repo's first doc. The next sync pushes it to '${remote.name}'; ` +
-          "to keep docs in this clone, run 'apl init --local' first."
-      : `Created branch '${branch}' for this repo's first doc.`,
-  );
+  const storeDir = await createStore(repoRoot, chosen ? config : { branch, remote: null }, {
+    requested,
+  });
+  const whereTheyGo =
+    chosen && remote.kind === "ready"
+      ? `The next sync pushes it to '${remote.name}'.`
+      : chosen
+        ? "Docs stay in this clone, with no backup."
+        : await unsharedNote(repoRoot);
+  hint(`Created branch '${branch}' for this repo's first doc. ${whereTheyGo}`);
   return storeDir;
+}
+
+/** Tells the agent that wrote the first doc what to ask the user. */
+async function unsharedNote(repoRoot: string): Promise<string> {
+  const remotes = (await execGit(["remote"], repoRoot)).split("\n").filter(Boolean);
+  const [first] = remotes;
+  if (first === undefined) return "Docs stay in this clone, with no backup.";
+  const command = remotes.includes("origin") ? "apl share" : `apl share --remote ${first}`;
+  return (
+    `Docs stay in this clone, with no backup, until they are shared with '${command}'. ` +
+    "Ask the user now whether to share them with everyone who can read the repository."
+  );
 }
 
 async function remoteHasDocs(

@@ -356,3 +356,29 @@ export async function hasEnded(pid: number): Promise<boolean> {
   while (isRunning(pid) && Date.now() < deadline) await Bun.sleep(50);
   return !isRunning(pid);
 }
+
+export interface SilentOrigin extends Disposable {
+  url: string;
+  /** How many times something has connected. */
+  connections(): number;
+}
+
+/** A server that accepts connections and never answers, as a stand-in for a broken network. */
+export function createSilentOrigin(): SilentOrigin {
+  let connections = 0;
+  const server = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open: () => {
+        connections++;
+      },
+      data: () => {},
+    },
+  });
+  return {
+    url: `git://127.0.0.1:${server.port}/repo.git`,
+    connections: () => connections,
+    [Symbol.dispose]: () => server.stop(true),
+  };
+}

@@ -238,6 +238,7 @@ describe.skipIf(!HAS_BASH)("bash completion", () => {
         "commit",
         "sync",
         "pull",
+        "share",
         "status",
         "log",
         "show",
@@ -252,7 +253,8 @@ describe.skipIf(!HAS_BASH)("bash completion", () => {
         "completion",
       ],
     },
-    { line: ["apl", "sh"], expected: ["show"] },
+    { line: ["apl", "sh"], expected: ["share", "show"] },
+    { line: ["apl", "share", "--"], expected: ["--remote"] },
     { line: ["apl", "show", ""], expected: ["alpha.md", "beta.md"] },
     {
       line: ["apl", "show", "--"],

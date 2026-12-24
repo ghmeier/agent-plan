@@ -12,6 +12,8 @@ export interface AgentState {
   plugin: "on" | "off" | "missing";
   /** `refused`: the user's own rules make the agent ask before `apl`, or never run it. */
   permission: "allowed" | "refused" | "missing";
+  /** Those of `ASKED_COMMANDS` that no rule names, so that allowing `apl` allows them. */
+  unasked: string[];
 }
 
 /** A coding agent that the plugin can be installed in. */
@@ -29,13 +31,25 @@ export interface Agent {
   blocked: string | null;
   /** Reads the agent's own settings. Throws when they can't be understood. */
   readState(): Promise<AgentState>;
-  /** Lets the agent run `apl` without asking. */
+  /** Lets the agent run `apl` without asking, except `ASKED_COMMANDS`. Adds only what is missing. */
   allow(): Promise<void>;
 }
 
+/** The commands that publish docs, which agents have to ask the user about. */
+export const ASKED_COMMANDS = ["share", "init"];
+
 const CLAUDE_RULE = "Bash(apl:*)";
 const CLAUDE_RULES_FOR_APL = ["Bash", "Bash(*)", "Bash(apl *)", CLAUDE_RULE];
+const claudeAskRule = (command: string) => `Bash(apl ${command}:*)`;
+const claudeRulesFor = (command: string) => [claudeAskRule(command), `Bash(apl ${command} *)`];
 const CODEX_RULE = 'prefix_rule(pattern=["apl"], decision="allow")';
+const codexAskRule = (command: string) =>
+  `prefix_rule(pattern=["apl", "${command}"], decision="prompt")`;
+const codexRuleFor = (command: string) =>
+  new RegExp(
+    `^\\s*prefix_rule\\(\\s*pattern\\s*=\\s*\\[\\s*"apl"\\s*,\\s*"${command}"\\s*,?\\s*\\]`,
+    "m",
+  );
 const CODEX_RULES_FOR_APL =
   /^\s*prefix_rule\(\s*pattern\s*=\s*\[\s*"apl"\s*,?\s*\]\s*,\s*decision\s*=\s*"(\w+)"/gm;
 /** The plugin's table in config.toml, up to the next table. */
@@ -114,21 +128,35 @@ async function readClaudeState(): Promise<AgentState> {
   const settings = parseObject(file, await readClaudeSettings(file));
   const plugins = objectAt(file, settings, "enabledPlugins");
   const permissions = objectAt(file, settings, "permissions");
-  const covers = (list: string) =>
-    arrayAt(file, permissions, list).some((rule) => CLAUDE_RULES_FOR_APL.includes(rule as string));
+  const [deny, ask, allow] = ["deny", "ask", "allow"].map((list) =>
+    arrayAt(file, permissions, list),
+  ) as [unknown[], unknown[], unknown[]];
+  const includesAny = (list: unknown[], rules: string[]) =>
+    list.some((rule) => rules.includes(rule as string));
+  const covers = (list: unknown[]) => includesAny(list, CLAUDE_RULES_FOR_APL);
 
   const enabled = plugins[PLUGIN];
   return {
     plugin: enabled === undefined ? "missing" : enabled === false ? "off" : "on",
-    permission:
-      covers("deny") || covers("ask") ? "refused" : covers("allow") ? "allowed" : "missing",
+    permission: covers(deny) || covers(ask) ? "refused" : covers(allow) ? "allowed" : "missing",
+    unasked: ASKED_COMMANDS.filter(
+      (command) => !includesAny([...deny, ...ask, ...allow], claudeRulesFor(command)),
+    ),
   };
 }
 
+/** One write, with the rules that ask first, so that `apl` is never allowed without them. */
 async function allowInClaude(): Promise<void> {
   const file = claudeSettingsPath();
-  const content = await readClaudeSettings(file);
-  await writeSettings(file, appendToArray(content, ["permissions", "allow"], CLAUDE_RULE));
+  const { permission, unasked } = await readClaudeState();
+  let content = await readClaudeSettings(file);
+  for (const command of unasked) {
+    content = appendToArray(content, ["permissions", "ask"], claudeAskRule(command));
+  }
+  if (permission === "missing") {
+    content = appendToArray(content, ["permissions", "allow"], CLAUDE_RULE);
+  }
+  await writeSettings(file, content);
 }
 
 function parseObject(file: string, content: string): Record<string, unknown> {
@@ -177,12 +205,16 @@ async function readCodexState(): Promise<AgentState> {
         : decisions.every((decision) => decision === "allow")
           ? "allowed"
           : "refused",
+    unasked: ASKED_COMMANDS.filter((command) => !codexRuleFor(command).test(rules)),
   };
 }
 
 async function allowInCodex(): Promise<void> {
   const file = codexPath("rules/default.rules");
+  const { permission, unasked } = await readCodexState();
   const rules = (await readTextIfExists(file)) ?? "";
+  const added = unasked.map(codexAskRule);
+  if (permission === "missing") added.push(CODEX_RULE);
   const separator = rules === "" || rules.endsWith("\n") ? "" : "\n";
-  await writeSettings(file, `${rules}${separator}${CODEX_RULE}\n`);
+  await writeSettings(file, `${rules}${separator}${added.join("\n")}\n`);
 }

@@ -20,7 +20,7 @@ _apl_completions() {
     prev="\${COMP_WORDS[COMP_CWORD-1]}"
   fi
 
-  local subcommands="setup init new add commit sync pull status log show ls search diff types link unlink links set completion"
+  local subcommands="setup init new add commit sync pull share status log show ls search diff types link unlink links set completion"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     COMPREPLY=($(compgen -W "$subcommands" -- "$cur"))
@@ -143,6 +143,9 @@ _apl_completions() {
     pull)
       COMPREPLY=($(compgen -W "--quiet" -- "$cur"))
       ;;
+    share)
+      COMPREPLY=($(compgen -W "--remote" -- "$cur"))
+      ;;
     setup)
       COMPREPLY=($(compgen -W "--yes --check" -- "$cur"))
       ;;
@@ -197,6 +200,7 @@ _apl() {
         'commit:Commit pending changes'
         'sync:Sync with remote'
         'pull:Pull doc changes without pushing'
+        'share:Start syncing docs with a remote'
         'status:Show uncommitted docs and remote status'
         'log:Record or show notes about docs'
         'show:Show a doc'
@@ -292,6 +296,9 @@ _apl() {
         pull)
           _arguments '--quiet[Print nothing unless something goes wrong]'
           ;;
+        share)
+          _arguments '--remote[Git remote to share docs with]:remote:()'
+          ;;
         setup)
           _arguments \\
             '--yes[Let the agents run apl without asking you]' \\
@@ -340,6 +347,7 @@ complete -c apl -n '__fish_use_subcommand' -a add        -d 'Add files to doc st
 complete -c apl -n '__fish_use_subcommand' -a commit     -d 'Commit pending changes'
 complete -c apl -n '__fish_use_subcommand' -a sync       -d 'Sync with remote'
 complete -c apl -n '__fish_use_subcommand' -a pull       -d 'Pull doc changes without pushing'
+complete -c apl -n '__fish_use_subcommand' -a share      -d 'Start syncing docs with a remote'
 complete -c apl -n '__fish_use_subcommand' -a status     -d 'Show uncommitted docs and remote status'
 complete -c apl -n '__fish_use_subcommand' -a log        -d 'Record or show notes about docs'
 complete -c apl -n '__fish_use_subcommand' -a show       -d 'Show a doc'
@@ -417,6 +425,9 @@ complete -c apl -n '__fish_seen_subcommand_from types status' -l json -d 'Output
 # sync / pull
 complete -c apl -n '__fish_seen_subcommand_from sync' -l if-changed -d 'Only sync when there are local changes'
 complete -c apl -n '__fish_seen_subcommand_from pull' -s q -l quiet -d 'Print nothing unless something goes wrong'
+
+# share
+complete -c apl -n '__fish_seen_subcommand_from share' -l remote -r -d 'Git remote to share docs with'
 
 # setup
 complete -c apl -n '__fish_seen_subcommand_from setup' -l yes   -d 'Let the agents run apl without asking you'

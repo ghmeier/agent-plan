@@ -15,6 +15,7 @@ import {
   hangOrigin,
   hasEnded,
   holdStoreLock,
+  type TempDir,
   writeScript,
 } from "./harness";
 
@@ -29,7 +30,7 @@ describe("the first doc of a repo that was never set up", () => {
     { args: ["new", "plan", "billing", "--json"], doc: "plan/billing.md" },
     { args: ["add", "notes.md"], doc: "notes.md" },
   ])(
-    "apl $args creates the docs branch, and sync publishes it",
+    "apl $args creates a docs branch that neither sync nor the stop hook publishes",
     async ({ args, doc }) => {
       await using remote = await createRemote();
       await using repo = await createRepo();
@@ -41,9 +42,11 @@ describe("the first doc of a repo that was never set up", () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).not.toContain("Created branch");
       expect(result.stderr).toContain("Created branch 'apl'");
-      expect(await git(remote.dir, ["branch", "--list", "apl"])).toBe("");
-      await apl(repo.dir, ["sync"]);
-      expect(await git(remote.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe(doc);
+      expect(result.stderr).toContain("until they are shared with 'apl share'. Ask the user now");
+      expect((await apl(repo.dir, ["hook", "stop"])).exitCode).toBe(0);
+      expect((await apl(repo.dir, ["sync"])).stdout).toContain("Docs are local to this repo");
+      expect(await git(remote.dir, ["branch", "--list"])).toBe("");
+      expect(await git(repo.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe(doc);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );
@@ -260,14 +263,16 @@ describe("the first doc of a repo that was never set up", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
-  test("it saves where the docs are, so that the clone counts as set up", async () => {
+  test("it saves that the docs stay here, and doesn't mention sharing without a remote", async () => {
     await using repo = await createRepo();
 
-    await apl(repo.dir, ["new", "plan", "billing"]);
+    const result = await apl(repo.dir, ["new", "plan", "billing"]);
 
+    expect(result.stderr).toContain("Docs stay in this clone, with no backup.");
+    expect(result.stderr).not.toContain("apl share");
     expect(await Bun.file(join(repo.dir, ".git", "agent-plan", "config.json")).json()).toEqual({
       branch: "apl",
-      remote: "origin",
+      remote: null,
     });
   });
 
@@ -334,6 +339,129 @@ describe("the first doc of a repo that was never set up", () => {
       expect((await apl(repo.dir, ["ls", "--short"])).stdout).toBe("café.md\n");
     },
     REMOTE_TEST_TIMEOUT_MS,
+  );
+});
+
+describe("sharing docs that started in this clone", () => {
+  function savedConfig(dir: string): Promise<{ remote: string | null }> {
+    return Bun.file(join(dir, ".git", "agent-plan", "config.json")).json();
+  }
+
+  /** A teammate who has shared `plan/search.md` on `remote`. */
+  async function publishFromTeammate(remote: TempDir) {
+    await using teammate = await createInitializedRepo();
+    await addOrigin(teammate, remote);
+    await addPlan(teammate, "plan/search.md", "# Search\n");
+    await apl(teammate.dir, ["sync"]);
+  }
+
+  test(
+    "apl share publishes them, and the stop hook syncs from then on",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+      await apl(repo.dir, ["new", "plan", "billing"]);
+
+      const shared = await apl(repo.dir, ["share"]);
+      const again = await apl(repo.dir, ["share"]);
+      await Bun.write(join(repo.storeDir, "plan", "later.md"), "# Later\n");
+      await apl(repo.dir, ["hook", "stop"]);
+
+      expect(shared).toEqual({
+        exitCode: 0,
+        stderr: "",
+        stdout: "✓ Shared these docs with origin, on branch 'apl':\n  plan/billing.md\n",
+      });
+      expect(again.stdout).toContain("Docs are already shared with origin");
+      expect(await git(remote.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe(
+        "plan/billing.md\nplan/later.md",
+      );
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a share that can't reach the remote or push to it leaves the clone unshared",
+    async () => {
+      await using remote = await createRemote();
+      await publishFromTeammate(remote);
+      await using repo = await createRepo();
+      await apl(repo.dir, ["new", "plan", "billing"]);
+      await git(repo.dir, ["remote", "add", "origin", "https://user:secret-token@127.0.0.1:1/r"]);
+
+      const unreachable = await apl(repo.dir, ["share"], { env: { no_proxy: "127.0.0.1" } });
+      await git(repo.dir, ["remote", "set-url", "origin", remote.dir]);
+      await writeScript(join(remote.dir, "hooks", "pre-receive"), "exit 1");
+      const refused = await apl(repo.dir, ["share"]);
+      const missing = await apl(repo.dir, ["share", "--remote", "mine"]);
+
+      expect(unreachable.stderr).toStartWith("✗ Docs were not shared. fetch failed");
+      expect(unreachable.stderr).not.toContain("secret-token");
+      expect(refused.stderr).toStartWith("✗ Docs were not shared. push failed");
+      expect(missing.stderr).toContain("Remote 'mine' does not exist");
+      expect([unreachable.exitCode, refused.exitCode, missing.exitCode]).toEqual([1, 1, 1]);
+      expect(await savedConfig(repo.dir)).toMatchObject({ remote: null });
+      // The teammate's doc, fetched before the refused push, is taken out again.
+      expect(await git(repo.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe("plan/billing.md");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "they are added on top of docs that a teammate shared in the meantime",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+      await apl(repo.dir, ["new", "plan", "billing"]);
+      await publishFromTeammate(remote);
+
+      const result = await apl(repo.dir, ["share"]);
+
+      expect(result.exitCode).toBe(0);
+      expect(await git(remote.dir, ["ls-tree", "-r", "--name-only", "apl"])).toBe(
+        "plan/billing.md\nplan/search.md",
+      );
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a conflict with a teammate's doc is reported, and nothing changes",
+    async () => {
+      await using remote = await createRemote();
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+      await Bun.write(join(repo.storeDir, "plan", "search.md"), "# Mine\n");
+      await apl(repo.dir, ["new", "plan", "billing"]);
+      await publishFromTeammate(remote);
+
+      const result = await apl(repo.dir, ["share"]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("conflict with origin/apl in: plan/search.md");
+      expect(result.stderr).toContain("then 'apl share' again");
+      expect(await savedConfig(repo.dir)).toMatchObject({ remote: null });
+      expect(await Bun.file(join(repo.storeDir, "plan", "search.md")).text()).toStartWith("# Mine");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test.each([{ command: "share" }, { command: "init" }])(
+    "apl $command is refused unless it directly follows apl",
+    async ({ command }) => {
+      await using remote = await createRemote();
+      await using repo = await createRepo();
+      await addOrigin(repo, remote);
+      await apl(repo.dir, ["new", "plan", "billing"]);
+
+      const result = await apl(repo.dir, ["--no-color", command]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(`Put '${command}' right after 'apl'`);
+      expect(await savedConfig(repo.dir)).toMatchObject({ remote: null });
+    },
   );
 });
 

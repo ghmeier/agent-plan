@@ -1,13 +1,14 @@
 import { createInterface } from "node:readline";
 import type { Command } from "commander";
 import pkg from "../../package.json" with { type: "json" };
-import { AGENTS, type Agent, MARKETPLACE, PLUGIN } from "../lib/agents";
+import { AGENTS, type Agent, ASKED_COMMANDS, MARKETPLACE, PLUGIN } from "../lib/agents";
 import { AgentPlanError } from "../lib/errors";
 import { colors } from "../lib/output";
 import { programsOnPath, runProgram } from "../lib/programs";
 
 const INSTALL_TIMEOUT_MS = 3 * 60 * 1000;
 const VERSION_TIMEOUT_MS = 5_000;
+const ASKED = ASKED_COMMANDS.map((command) => `apl ${command}`).join(" and ");
 
 interface SetupOptions {
   check?: boolean;
@@ -56,7 +57,7 @@ async function setUpMachine(options: SetupOptions): Promise<boolean> {
       console.log(agent.name);
       try {
         await preparePlugin(agent, options, report);
-        await preparePermission(agent, questions, report);
+        await preparePermission(agent, options, questions, report);
       } catch (err) {
         report.missing(err instanceof Error ? err.message : String(err));
       }
@@ -105,17 +106,26 @@ async function preparePlugin(agent: Agent, options: SetupOptions, report: Report
 
 async function preparePermission(
   agent: Agent,
+  options: SetupOptions,
   questions: Questions,
   report: Report,
 ): Promise<void> {
-  let { permission } = await agent.readState();
-  if (permission === "missing" && (await questions.agreesTo(agent))) {
+  let { permission, unasked } = await agent.readState();
+  // Someone who already allowed `apl` isn't asked again: the rules only narrow that.
+  const narrows = permission === "allowed" && unasked.length > 0 && !options.check;
+  if (narrows || (permission === "missing" && (await questions.agreesTo(agent)))) {
     await agent.allow();
-    ({ permission } = await agent.readState());
+    ({ permission, unasked } = await agent.readState());
+    if (narrows) report.note(`Added rules so that it asks you before ${ASKED}.`);
   }
 
   if (permission === "allowed") {
-    report.good("It may run apl without asking you.");
+    if (unasked.length === 0) {
+      report.good("It may run apl without asking you.");
+    } else {
+      const commands = unasked.map((command) => `apl ${command}`).join(" and ");
+      report.missing(`It may run ${commands} without asking you, which can publish your docs.`);
+    }
     return;
   }
   const remedy =
@@ -146,7 +156,7 @@ class Questions {
     if (this.options.yes) return true;
     if (!this.answers) return false;
     process.stdout.write(
-      `  ? Let ${agent.name} run apl without asking you each time? This adds ${agent.permission}. [y/N] `,
+      `  ? Let ${agent.name} run apl without asking you each time? This adds ${agent.permission}. It still asks before ${ASKED}. [y/N] `,
     );
     const answer = await this.answers.next();
     if (answer.done) console.log();
@@ -197,7 +207,8 @@ export function registerSetup(program: Command): void {
     .addHelpText(
       "after",
       "\nInstalls the agent-plan plugin in Claude Code and Codex, whichever you have, and asks whether\n" +
-        "each may run apl without your permission. Running it again changes only what is missing.",
+        "each may run apl without your permission. They still ask before apl share and apl init.\n" +
+        "Running it again changes only what is missing.",
     )
     .action(async (options: SetupOptions) => {
       if (!(await setUpMachine(options))) process.exitCode = 1;

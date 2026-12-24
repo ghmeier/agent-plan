@@ -10,6 +10,7 @@ import {
   createRemote,
   createRepo,
   createSecondaryCheckout,
+  createSilentOrigin,
   createTempDir,
   git,
   hangOrigin,
@@ -50,6 +51,12 @@ async function createRepoWithOrigin(remote: TempDir): Promise<Repo> {
   const repo = await createRepo();
   await addOrigin(repo, remote);
   return repo;
+}
+
+/** Ages what a session start remembers about a remote that didn't answer, past its 10 minutes. */
+async function forgetNoAnswer(repo: Repo): Promise<void> {
+  const earlier = new Date(Date.now() - 11 * 60 * 1000);
+  await utimes(join(repo.dir, ".git", "agent-plan", "remote-not-answering"), earlier, earlier);
 }
 
 function docsBranch(repo: Repo): Promise<string> {
@@ -405,6 +412,7 @@ describe("session start in a new clone", () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toMatch(output);
+      await forgetNoAnswer(repo);
       expect((await startSession(repo.dir)).stdout).toEndWith(SESSION_OUTPUT);
     },
     REMOTE_TEST_TIMEOUT_MS,
@@ -554,6 +562,67 @@ describe("session start in a new clone", () => {
       expect(result.stdout).toMatch(
         /apl could not read this repo's docs: .*could not parse JSON\n$/,
       );
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});
+
+describe("session start while the remote doesn't answer", () => {
+  test(
+    "a clone with docs waits once, then skips the pull for a while",
+    async () => {
+      await using repo = await createInitializedRepo();
+      using origin = createSilentOrigin();
+      await git(repo.dir, ["remote", "add", "origin", origin.url]);
+      const started = Date.now();
+
+      const first = await startSession(repo.dir);
+      const firstTook = Date.now() - started;
+      const second = await startSession(repo.dir);
+
+      expect(first.stdout).toStartWith("apl could not pull teammates' doc changes: fetch failed");
+      expect(firstTook).toBeLessThan(10_000);
+      expect(second.stdout).toBe(`${SESSION_OUTPUT.split("\n")[0]}\n`);
+      expect(origin.connections()).toBe(1);
+
+      await forgetNoAnswer(repo);
+      await startSession(repo.dir, { APL_FETCH_TIMEOUT_MS: "500" });
+      expect(origin.connections()).toBe(2);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a new clone asks once, then not for a while",
+    async () => {
+      await using repo = await createRepo();
+      using origin = createSilentOrigin();
+      await git(repo.dir, ["remote", "add", "origin", origin.url]);
+      const env = { APL_FETCH_TIMEOUT_MS: "500" };
+
+      expect(await startSession(repo.dir, env)).toEqual(NOTHING);
+      expect(await startSession(repo.dir, env)).toEqual(NOTHING);
+
+      expect(origin.connections()).toBe(1);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a remote that refuses to authenticate is asked again, and reported again",
+    async () => {
+      await using repo = await createInitializedRepo();
+      using server = Bun.serve({
+        port: 0,
+        fetch: () => new Response("", { status: 401, headers: { "WWW-Authenticate": "Basic" } }),
+      });
+      await git(repo.dir, ["remote", "add", "origin", `http://127.0.0.1:${server.port}/r.git`]);
+      const env = { no_proxy: "127.0.0.1" };
+
+      await startSession(repo.dir, env);
+      const second = await startSession(repo.dir, env);
+
+      expect(second.stdout).toStartWith("apl could not pull teammates' doc changes");
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

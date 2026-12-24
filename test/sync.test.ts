@@ -445,6 +445,30 @@ describe("apl hook", () => {
   );
 });
 
+describe("a stop hook whose remote doesn't answer", () => {
+  test.each(["fetch", "push"])(
+    "gives up on a %s that hangs",
+    async (step) => {
+      await using remote = await createRemote();
+      await using repo = await createPublishingRepo(remote);
+      await using temp = await createTempDir();
+      const hang = join(temp.dir, "hang");
+      await writeScript(hang, "exec sleep 60");
+      const program = step === "fetch" ? "uploadpack" : "receivepack";
+      await git(repo.dir, ["config", `remote.origin.${program}`, hang]);
+      await Bun.write(join(repo.storeDir, "draft.md"), "# Draft\n");
+
+      const result = await apl(repo.dir, ["hook", "stop"], {
+        env: { APL_FETCH_TIMEOUT_MS: "2000" },
+      });
+
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain(`git ${step} took longer than 2s`);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+});
+
 describe("a stop hook that keeps failing", () => {
   function endTurn(repo: Repo, sessionId: string) {
     return apl(repo.dir, ["hook", "stop"], {
