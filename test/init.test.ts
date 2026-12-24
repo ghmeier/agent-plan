@@ -156,21 +156,20 @@ describe("apl init", () => {
   });
 });
 
-describe("commands before init", () => {
+describe("commands in a repo without docs", () => {
   test.each([
-    { args: ["add", "plan.md"] },
     { args: ["ls"] },
     { args: ["show", "plan.md"] },
     { args: ["log"] },
     { args: ["diff"] },
     { args: ["sync"] },
-  ])("apl $args fails and tells the user to run apl init", async ({ args }) => {
+  ])("apl $args fails and says how to start", async ({ args }) => {
     await using repo = await createRepo();
     await Bun.write(join(repo.dir, "plan.md"), "# Plan\n");
 
     const result = await apl(repo.dir, args);
 
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("Run 'apl init' first");
+    expect(result.stderr).toContain("'apl new' creates the first one");
   });
 });

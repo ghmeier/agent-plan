@@ -39,8 +39,10 @@ codex plugin add agent-plan@agent-plan
 
 ## Set up a repository
 
-In a clone of a repository that already uses `apl`, there's nothing to do with the plugin installed: the first session
-sets it up from `origin`. Run `apl init` the first time a repository uses `apl`, or to choose where a clone keeps docs:
+There's nothing to do. The first doc you or an agent creates starts the `apl` branch, and the next sync pushes it to
+`origin`. In a clone of a repository that already has docs, the plugin brings them in when the first session starts.
+
+Run `apl init` only to keep a clone's docs somewhere else, or to set up before there is a doc:
 
 ```bash
 apl init                  # sync docs with origin
