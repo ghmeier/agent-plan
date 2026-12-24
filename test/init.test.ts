@@ -72,6 +72,24 @@ describe("apl init", () => {
     expect(await git(repo.dir, ["branch", "--list", "apl"])).toBe("");
   });
 
+  test("init --branch refuses to move docs that are on another branch, and changes nothing", async () => {
+    await using repo = await createInitializedRepo();
+    const config = Bun.file(join(repo.dir, ".git", "agent-plan", "config.json"));
+    const before = await config.text();
+
+    const refused = await apl(repo.dir, ["init", "--branch", "notes"]);
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain("already on branch 'apl'");
+    expect(refused.stderr).toContain(`git worktree remove ${repo.storeDir}`);
+    expect(await git(repo.dir, ["branch", "--list", "notes"])).toBe("");
+    expect(await config.text()).toBe(before);
+
+    await git(repo.dir, ["worktree", "remove", repo.storeDir]);
+    expect((await apl(repo.dir, ["init", "--branch", "notes"])).exitCode).toBe(0);
+    expect(await git(repo.storeDir, ["branch", "--show-current"])).toBe("notes");
+  });
+
   test("init stores no config or other files on the plans branch", async () => {
     await using repo = await createRepo();
 

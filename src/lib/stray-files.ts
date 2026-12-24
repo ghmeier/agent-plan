@@ -53,46 +53,53 @@ function belongsInStore(file: string): boolean {
 }
 
 /**
- * Refuses when a checkout has something other than docs in `.apl/`, such as a
- * `.env`, except for `requested`, the files the user asked to store, and files
- * that are the same at `upstream`. Also
- * refuses docs that couldn't be moved into the store, because of another
- * version of them in another checkout or at `upstream`.
+ * Refuses when `directory`, a checkout's `.apl/`, has something other than
+ * docs, such as a `.env`. Accepts `requested`, the files the user asked to
+ * store, and files that are the same on the docs branch at `docsRef`.
+ */
+export async function assertOnlyDocsIn(
+  repoRoot: string,
+  directory: string,
+  requested: string[],
+  docsRef: string | null,
+): Promise<void> {
+  const requestedPaths = await Promise.all(requested.map(realpathSafe));
+  const others: string[] = [];
+  for (const file of await listFilesRecursive(directory)) {
+    const absolutePath = path.join(directory, file);
+    if (requestedPaths.includes(await realpathSafe(absolutePath))) continue;
+    const isRegularFile = (await lstat(absolutePath)).isFile();
+    if (isRegularFile && belongsInStore(file)) continue;
+    if (isRegularFile && docsRef && (await isPublished(repoRoot, absolutePath, docsRef, file))) {
+      continue;
+    }
+    others.push(file);
+  }
+  if (others.length === 0) return;
+
+  const named = others.sort().slice(0, MAX_NAMED_FILES).join(", ");
+  const hidden = others.length - MAX_NAMED_FILES;
+  throw new AgentPlanError(
+    `${directory} has files that are not docs, and the next sync would publish them: ` +
+      `${named}${hidden > 0 ? ` and ${hidden} more` : ""}. Move them somewhere else, ` +
+      `or run 'apl init' in ${path.dirname(directory)} to store them with the docs.`,
+  );
+}
+
+/**
+ * Applies `assertOnlyDocsIn` to every checkout. Also refuses docs that couldn't
+ * be moved into the store, because of another version of them in another
+ * checkout or at `upstream`.
  */
 export async function assertOnlyDocsStray(
   repoRoot: string,
   requested: string[],
   upstream: string | null,
 ): Promise<void> {
-  const requestedPaths = await Promise.all(requested.map(realpathSafe));
   const [storeDir = ""] = await neededPaths(repoRoot);
   for (const directory of await strayDirectories(repoRoot)) {
+    await assertOnlyDocsIn(repoRoot, directory, requested, upstream);
     const files = await listFilesRecursive(directory);
-    const others: string[] = [];
-    for (const file of files) {
-      const absolutePath = path.join(directory, file);
-      if (requestedPaths.includes(await realpathSafe(absolutePath))) continue;
-      const isRegularFile = (await lstat(absolutePath)).isFile();
-      if (isRegularFile && belongsInStore(file)) continue;
-      if (
-        isRegularFile &&
-        upstream &&
-        (await isPublished(repoRoot, absolutePath, upstream, file))
-      ) {
-        continue;
-      }
-      others.push(file);
-    }
-    if (others.length > 0) {
-      const named = others.sort().slice(0, MAX_NAMED_FILES).join(", ");
-      const hidden = others.length - MAX_NAMED_FILES;
-      throw new AgentPlanError(
-        `${directory} has files that are not docs, and the next sync would publish them: ` +
-          `${named}${hidden > 0 ? ` and ${hidden} more` : ""}. Move them somewhere else, ` +
-          `or run 'apl init' in ${path.dirname(directory)} to store them with the docs.`,
-      );
-    }
-
     await assertNoConflicts(directory, files, async (file) => {
       if (upstream !== null) {
         const stored = await runGit(["show", `${upstream}:${file}`], repoRoot);

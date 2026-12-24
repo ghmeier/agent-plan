@@ -32,7 +32,7 @@ export async function ensureStoreForNewDoc(
   requested: string[] = [],
 ): Promise<string> {
   const { branch } = config;
-  if (await branchExists(repoRoot, branch)) return ensureStore(repoRoot, config);
+  if (await branchExists(repoRoot, branch)) return ensureStore(repoRoot, config, { requested });
 
   const remote = await remoteState(repoRoot, config);
   if (remote.kind === "missing") throw new AgentPlanError(missingRemoteMessage(remote.name));
@@ -42,13 +42,13 @@ export async function ensureStoreForNewDoc(
     const upstream = upstreamRef(remote.name, config);
     await assertOnlyDocsStray(repoRoot, requested, upstream);
     await execGit(["branch", branch, upstream], repoRoot);
-    return createStore(repoRoot, config);
+    return createStore(repoRoot, config, { requested });
   }
 
   validate(BUILTIN_TYPES);
   await assertOnlyDocsStray(repoRoot, requested, null);
   await createOrphanBranch(repoRoot, branch);
-  const storeDir = await createStore(repoRoot, config);
+  const storeDir = await createStore(repoRoot, config, { requested });
   hint(
     remote.kind === "ready"
       ? `Created branch '${branch}' for this repo's first doc. The next sync pushes it to '${remote.name}'; ` +

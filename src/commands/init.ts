@@ -5,14 +5,14 @@ import { branchExists, createOrphanBranch } from "../lib/git";
 import { installAutoCommitHook, removeAutoCommitHook } from "../lib/hooks";
 import { withStoreLock } from "../lib/lock";
 import { info, success, warn } from "../lib/output";
-import { findRepoRoot } from "../lib/paths";
+import { findRepoRoot, getStoreDir } from "../lib/paths";
 import {
   createBranchFromRemote,
   missingRemoteMessage,
   remoteExists,
   remoteState,
 } from "../lib/remote";
-import { ensureStore } from "../lib/worktree";
+import { ensureStore, storeBranch } from "../lib/worktree";
 import { DEFAULT_CONFIG } from "../types";
 
 export interface InitOptions {
@@ -42,6 +42,17 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
   const branch = options.branch ?? existingConfig.branch ?? DEFAULT_CONFIG.branch;
   const remote = options.local ? null : (options.remote ?? existingConfig.remote);
 
+  const storeDir = await getStoreDir(repoRoot);
+  if (branch !== existingConfig.branch) {
+    const current = await storeBranch(repoRoot, storeDir);
+    if (current !== null && current !== branch) {
+      throw new AgentPlanError(
+        `Docs in this clone are already on branch '${existingConfig.branch}'. To use '${branch}' instead, ` +
+          `run 'apl commit' and 'git worktree remove ${storeDir}', then run the command again.`,
+      );
+    }
+  }
+
   const alreadyExisted = await branchExists(repoRoot, branch);
 
   if (!alreadyExisted) {
@@ -58,7 +69,7 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
     }
   }
 
-  await ensureStore(repoRoot, { branch, remote }, true);
+  await ensureStore(repoRoot, { branch, remote }, { isInit: true });
 
   await writeConfig(repoRoot, { branch, remote });
 

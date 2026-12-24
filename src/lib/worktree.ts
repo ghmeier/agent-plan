@@ -19,6 +19,7 @@ import { getGitCommonDir, getStoreDir, getStoreLink, listWorktrees, realpathSafe
 import { fetchDocsBranch, upstreamRef } from "./remote";
 import {
   assertNoConflicts,
+  assertOnlyDocsIn,
   assertOnlyDocsStray,
   assertStorePathsFree,
   listFilesRecursive,
@@ -55,14 +56,21 @@ async function ensureInfoExclude(gitCommonDir: string): Promise<void> {
   await appendFile(excludePath, `${suffix}${STORE_LINK_NAME}\n`);
 }
 
+export interface StoreOptions {
+  /** For `apl init`, which has created the branch, and takes in every file it finds in `.apl/`. */
+  isInit?: boolean;
+  /** Files in `.apl/` that the user asked to store, and that needn't be docs. */
+  requested?: string[];
+}
+
 /** Checks out the docs branch at the store path, fetching it from the remote if needed. */
 async function addStoreWorktree(
   repoRoot: string,
   storeDir: string,
   config: PlanConfig,
-  isInit: boolean,
+  options: StoreOptions,
 ): Promise<void> {
-  if (!isInit && !(await branchExists(repoRoot, config.branch))) {
+  if (!options.isInit && !(await branchExists(repoRoot, config.branch))) {
     if (config.remote === null) throw new NotInitializedError();
     const found = await fetchDocsBranch(repoRoot, config.remote, config).catch(() => false);
     if (!found) throw new NotInitializedError();
@@ -89,6 +97,9 @@ async function addStoreWorktree(
     // A link here points at some other store. Only the link itself is removed.
     await rm(storeDir);
   } else if (existing?.isDirectory() && !(await pathExists(path.join(storeDir, ".git")))) {
+    if (!options.isInit) {
+      await assertOnlyDocsIn(repoRoot, storeDir, options.requested ?? [], config.branch);
+    }
     await checkOutOverStrayDirectory(repoRoot, storeDir, config.branch);
     return;
   } else if (existing) {
@@ -166,7 +177,12 @@ async function adoptStrayDirectory(linkPath: string, storeDir: string): Promise<
   }
 }
 
-async function ensureStoreLink(repoRoot: string, storeDir: string): Promise<void> {
+async function ensureStoreLink(
+  repoRoot: string,
+  storeDir: string,
+  config: PlanConfig,
+  options: StoreOptions,
+): Promise<void> {
   const linkPath = getStoreLink(repoRoot);
   // True in the main checkout, where `.apl` is the store itself, and in a
   // checkout whose link is already correct.
@@ -177,6 +193,9 @@ async function ensureStoreLink(repoRoot: string, storeDir: string): Promise<void
     // Only the link itself is removed; the directory it pointed to is untouched.
     await rm(linkPath);
   } else if (existing?.isDirectory()) {
+    if (!options.isInit) {
+      await assertOnlyDocsIn(repoRoot, linkPath, options.requested ?? [], config.branch);
+    }
     await adoptStrayDirectory(linkPath, storeDir);
   } else if (existing) {
     throw new StorePathOccupiedError(linkPath);
@@ -186,13 +205,13 @@ async function ensureStoreLink(repoRoot: string, storeDir: string): Promise<void
 }
 
 /**
- * Whether the docs branch is checked out at `storeDir`. Asks git there, because
- * `git worktree list` still has a store that was deleted, also when a plain
- * directory has taken its place. Throws when another branch is checked out.
+ * The branch checked out in the store, "HEAD" when it is on none, or null when
+ * there is no store. Asks git in the store, because `git worktree list` still
+ * has a store that was deleted, also when a plain directory has taken its place.
  */
-async function isStore(repoRoot: string, storeDir: string, branch: string): Promise<boolean> {
+export async function storeBranch(repoRoot: string, storeDir: string): Promise<string | null> {
   // A symlink at the store's path, such as one to a store elsewhere, isn't it.
-  if (!(await lstatSafe(storeDir))?.isDirectory()) return false;
+  if (!(await lstatSafe(storeDir))?.isDirectory()) return null;
 
   const { stdout } = await runGit(
     [
@@ -203,12 +222,19 @@ async function isStore(repoRoot: string, storeDir: string, branch: string): Prom
     storeDir,
   );
   const [root = "", gitDir = "", head = ""] = stdout.split("\n");
-  if ((await realpathSafe(root)) !== (await realpathSafe(storeDir))) return false;
+  if ((await realpathSafe(root)) !== (await realpathSafe(storeDir))) return null;
   if ((await realpathSafe(gitDir)) !== (await realpathSafe(await getGitCommonDir(repoRoot)))) {
-    return false;
+    return null;
   }
+  return head.replace("refs/heads/", "");
+}
+
+/** Whether the store is there. Throws when another branch than the docs branch is checked out. */
+async function isStore(repoRoot: string, storeDir: string, branch: string): Promise<boolean> {
+  const current = await storeBranch(repoRoot, storeDir);
+  if (current === null) return false;
   // No branch is checked out in the middle of a rebase.
-  if (head === `refs/heads/${branch}` || (await operationInProgress(storeDir))) return true;
+  if (current === branch || (await operationInProgress(storeDir))) return true;
   throw new AgentPlanError(
     `${storeDir} is not on the docs branch '${branch}'. ` +
       `Run 'git -C ${storeDir} switch ${branch}', then run the command again.`,
@@ -219,23 +245,22 @@ async function isStore(repoRoot: string, storeDir: string, branch: string): Prom
  * Ensures the docs store is ready and returns its path: the docs branch
  * checked out at `.apl` in the main checkout, and a `.apl` link to it in
  * every other checkout. Throws NotInitializedError when the branch doesn't exist and
- * cannot be fetched from the configured remote. Pass `isInit = true` when
- * called from `init`, which is about to create the branch.
+ * cannot be fetched from the configured remote.
  */
 export async function ensureStore(
   repoRoot: string,
   config: PlanConfig,
-  isInit = false,
+  options: StoreOptions = {},
 ): Promise<string> {
   const storeDir = await getStoreDir(repoRoot);
 
   await ensureInfoExclude(await getGitCommonDir(repoRoot));
 
   if (!(await isStore(repoRoot, storeDir, config.branch))) {
-    await addStoreWorktree(repoRoot, storeDir, config, isInit);
+    await addStoreWorktree(repoRoot, storeDir, config, options);
   }
 
-  await ensureStoreLink(repoRoot, storeDir);
+  await ensureStoreLink(repoRoot, storeDir, config, options);
   return storeDir;
 }
 

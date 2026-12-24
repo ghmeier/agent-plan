@@ -487,6 +487,38 @@ describe("a store that was deleted and made again as a plain folder", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
+  test.each(["main", "secondary"])(
+    "files that aren't docs in the %s checkout's new folder are stored only by apl init",
+    async (place) => {
+      await using repo = await createInitializedRepo();
+      await Bun.write(join(repo.storeDir, "logo.png"), "logo");
+      await apl(repo.dir, ["commit"]);
+      await using checkout = await createSecondaryCheckout(repo);
+      const { dir, storeDir } = place === "main" ? repo : checkout;
+      await rm(storeDir, { recursive: true, force: true });
+      await Bun.write(join(storeDir, "logo.png"), "logo");
+      await Bun.write(join(storeDir, ".env"), "secret");
+      await Bun.write(join(storeDir, "data.json"), "{}");
+      const committed = () => git(repo.dir, ["ls-tree", "-r", "--name-only", "apl"]);
+
+      const stopped = await apl(dir, ["hook", "stop"]);
+
+      expect(stopped.exitCode).toBe(2);
+      expect(stopped.stderr).toContain("would publish them: .env, data.json. ");
+      expect(await committed()).toBe("logo.png");
+
+      await rm(join(storeDir, ".env"));
+      expect((await apl(dir, ["add", ".apl/data.json"])).exitCode).toBe(0);
+      expect(await committed()).toBe("data.json\nlogo.png");
+
+      await rm(storeDir, { recursive: true });
+      await Bun.write(join(storeDir, "other.json"), "{}");
+      expect((await apl(dir, ["init"])).exitCode).toBe(0);
+      expect(await Bun.file(join(repo.storeDir, "other.json")).exists()).toBe(true);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
   test(
     "a sync that is running when that happens leaves the code alone",
     async () => {

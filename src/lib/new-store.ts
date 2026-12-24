@@ -4,7 +4,7 @@ import { writeConfig } from "./config";
 import { fileExists } from "./fs";
 import { runGit } from "./git";
 import { getConfigPath, getGitCommonDir, getStoreDir, listWorktrees, realpathSafe } from "./paths";
-import { ensureStore } from "./worktree";
+import { ensureStore, type StoreOptions } from "./worktree";
 
 /**
  * Checks out the docs branch that the caller has just created. When that
@@ -12,13 +12,17 @@ import { ensureStore } from "./worktree";
  * hooks would fail on it or publish an empty branch. The exception is a store
  * that already has files of the user's in it, which stays, set up.
  */
-export async function createStore(repoRoot: string, config: PlanConfig): Promise<string> {
+export async function createStore(
+  repoRoot: string,
+  config: PlanConfig,
+  options: StoreOptions = {},
+): Promise<string> {
   const configPath = getConfigPath(await getGitCommonDir(repoRoot));
   const hadConfig = await fileExists(configPath);
   try {
     // First, because nothing has been moved into the store yet if it fails.
     await writeConfig(repoRoot, config);
-    return await ensureStore(repoRoot, config);
+    return await ensureStore(repoRoot, config, options);
   } catch (err) {
     if (await removeEmptyStore(repoRoot, config)) {
       await runGit(["branch", "-D", config.branch], repoRoot);
