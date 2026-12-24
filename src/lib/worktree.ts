@@ -17,6 +17,7 @@ import { readText, readTextIfExists } from "./fs";
 import { branchExists, execGit, runGit } from "./git";
 import { warn } from "./output";
 import { getGitCommonDir, getStoreDir, getStoreLink, realpathSafe, STORE_LINK_NAME } from "./paths";
+import { createBranchFromRemote } from "./remote";
 
 async function lstatSafe(p: string): Promise<Awaited<ReturnType<typeof lstat>> | null> {
   try {
@@ -77,12 +78,10 @@ async function addStoreWorktree(
 ): Promise<void> {
   if (!isInit && !(await branchExists(repoRoot, config.branch))) {
     if (config.remote === null) throw new NotInitializedError();
-    try {
-      await execGit(["fetch", config.remote, config.branch], repoRoot);
-      await execGit(["branch", config.branch, `${config.remote}/${config.branch}`], repoRoot);
-    } catch {
-      throw new NotInitializedError();
-    }
+    const created = await createBranchFromRemote(repoRoot, config.remote, config).catch(
+      () => false,
+    );
+    if (!created) throw new NotInitializedError();
   }
 
   // Drops registrations whose directories were deleted, so a store removed

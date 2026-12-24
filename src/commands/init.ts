@@ -1,11 +1,17 @@
 import type { Command } from "commander";
 import { readConfig, writeConfig } from "../lib/config";
 import { AgentPlanError } from "../lib/errors";
-import { branchExists, createOrphanBranch, execGit } from "../lib/git";
+import { branchExists, createOrphanBranch } from "../lib/git";
 import { installAutoCommitHook, removeAutoCommitHook } from "../lib/hooks";
+import { withStoreLock } from "../lib/lock";
 import { info, success, warn } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
-import { missingRemoteMessage, remoteExists, remoteState } from "../lib/remote";
+import {
+  createBranchFromRemote,
+  missingRemoteMessage,
+  remoteExists,
+  remoteState,
+} from "../lib/remote";
 import { ensureStore } from "../lib/worktree";
 import { DEFAULT_CONFIG } from "../types";
 
@@ -41,18 +47,12 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
   if (!alreadyExisted) {
     // Prefer building on an existing remote branch so that teammates who init
     // independently end up with shared history rather than unrelated orphans.
-    let builtFromRemote = false;
-    if (remote !== null) {
-      try {
-        await execGit(["remote", "get-url", remote], repoRoot);
-        await execGit(["fetch", remote, branch], repoRoot);
-        await execGit(["branch", branch, `${remote}/${branch}`], repoRoot);
-        builtFromRemote = true;
-      } catch {
-        // No remote, or the branch doesn't exist there yet — create a fresh orphan.
-      }
-    }
+    const builtFromRemote =
+      remote !== null &&
+      (await remoteExists(repoRoot, remote)) &&
+      (await createBranchFromRemote(repoRoot, remote, { branch, remote }).catch(() => false));
 
+    // No remote, or the branch doesn't exist there yet: create a fresh orphan.
     if (!builtFromRemote) {
       await createOrphanBranch(repoRoot, branch);
     }
@@ -93,6 +93,7 @@ export function registerInit(program: Command): void {
     .option("--auto-commit", "Install a post-commit hook that auto-commits doc changes")
     .option("--no-auto-commit", "Remove the auto-commit hook if one is installed")
     .action(async (opts) => {
-      await initPlans(opts);
+      // A session starting in this repo may be setting it up at the same time.
+      await withStoreLock(await findRepoRoot(), () => initPlans(opts));
     });
 }

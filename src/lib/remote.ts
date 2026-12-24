@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, type PlanConfig } from "../types";
 import { AgentPlanError } from "./errors";
-import { runGit } from "./git";
+import { execGit, runGit } from "./git";
 
 export function upstreamRef(remote: string, config: PlanConfig): string {
   return `${remote}/${config.branch}`;
@@ -40,16 +40,30 @@ export function missingRemoteMessage(name: string): string {
  * Fetches the docs branch. Returns false when the remote doesn't have it yet.
  * Runs from the checkout rather than the store so that relative remote URLs
  * (like ../remote.git) resolve against the checkout, as they do for git itself.
+ * The refspec is spelled out because a clone made with --single-branch or
+ * --depth has none for the docs branch, and would leave `<remote>/<branch>` unset.
  */
 export async function fetchDocsBranch(
   repoRoot: string,
   remote: string,
   config: PlanConfig,
 ): Promise<boolean> {
-  const fetch = await runGit(["fetch", remote, config.branch], repoRoot);
+  const refspec = `+refs/heads/${config.branch}:refs/remotes/${upstreamRef(remote, config)}`;
+  const fetch = await runGit(["fetch", remote, refspec], repoRoot);
   if (fetch.exitCode === 0) return true;
   if (fetch.stderr.includes("couldn't find remote ref")) return false;
   throw new AgentPlanError(`fetch failed: ${fetch.stderr.trim()}`);
+}
+
+/** Creates the local docs branch from the remote's. Returns false when the remote has none. */
+export async function createBranchFromRemote(
+  repoRoot: string,
+  remote: string,
+  config: PlanConfig,
+): Promise<boolean> {
+  if (!(await fetchDocsBranch(repoRoot, remote, config))) return false;
+  await execGit(["branch", config.branch, upstreamRef(remote, config)], repoRoot);
+  return true;
 }
 
 /**

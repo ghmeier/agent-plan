@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 
 export interface GitResult {
   exitCode: number;
@@ -20,12 +20,25 @@ export const INTERNAL_ENV_VAR = "APL_INTERNAL";
  */
 export const SKIP_CODE_HOOKS = "--no-verify";
 
+export interface GitOptions {
+  /** Kills git after this long, which then counts as a failed command. */
+  timeoutMs?: number;
+}
+
 /** Runs git in `cwd` and returns its output without throwing on a non-zero exit. */
-export async function runGit(args: string[], cwd: string): Promise<GitResult> {
+export async function runGit(
+  args: string[],
+  cwd: string,
+  options: GitOptions = {},
+): Promise<GitResult> {
+  const { timeoutMs } = options;
   const proc = spawn("git", args, {
     cwd,
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, [INTERNAL_ENV_VAR]: "1" },
+    // Its own process group, so that a timeout also ends the ssh or
+    // git-remote-https child that git is waiting for.
+    detached: timeoutMs !== undefined,
   });
 
   let stdout = "";
@@ -36,12 +49,51 @@ export async function runGit(args: string[], cwd: string): Promise<GitResult> {
   proc.stderr.setEncoding("utf8").on("data", (chunk: string) => {
     stderr += chunk;
   });
+  let timer: NodeJS.Timeout | undefined;
   const exitCode = await new Promise<number>((resolve, reject) => {
     proc.on("error", reject);
     proc.on("close", (code) => resolve(code ?? 1));
-  });
+    if (timeoutMs === undefined) return;
+    timer = setTimeout(() => {
+      killGroup(proc);
+      // A process that left the group could hold the pipes open, so this
+      // doesn't wait for them to close.
+      proc.stdout.destroy();
+      proc.stderr.destroy();
+      resolve(1);
+    }, timeoutMs);
+  }).finally(() => clearTimeout(timer));
 
   return { exitCode, stdout, stderr };
+}
+
+function killGroup(proc: ChildProcess): void {
+  if (proc.pid === undefined) return;
+  try {
+    process.kill(-proc.pid, "SIGKILL");
+  } catch {
+    // The group is already gone, or the platform has no process groups.
+    proc.kill("SIGKILL");
+  }
+}
+
+/**
+ * Makes every git command this process runs from now on fail instead of
+ * asking for credentials, a passphrase, or a host key, in the terminal or in a
+ * window. Keeps the user's own ssh command, which often selects a key.
+ */
+export async function forbidGitPrompts(repoRoot: string): Promise<void> {
+  const { GIT_SSH_COMMAND, GIT_SSH } = process.env;
+  const configured = (await runGit(["config", "core.sshCommand"], repoRoot)).stdout.trim();
+  const program = GIT_SSH ? `'${GIT_SSH.replaceAll("'", "'\\''")}'` : "ssh";
+  Object.assign(process.env, {
+    GIT_TERMINAL_PROMPT: "0",
+    // Empty turns askpass programs off, including core.askPass and SSH_ASKPASS.
+    GIT_ASKPASS: "",
+    // Git Credential Manager opens a window unless told not to.
+    GCM_INTERACTIVE: "never",
+    GIT_SSH_COMMAND: `${GIT_SSH_COMMAND || configured || program} -o BatchMode=yes`,
+  });
 }
 
 /** Runs git in `cwd` and returns trimmed stdout. Throws on a non-zero exit. */

@@ -39,6 +39,9 @@ codex plugin add agent-plan@agent-plan
 
 ## Set up a repository
 
+In a clone of a repository that already uses `apl`, there's nothing to do with the plugin installed: the first session
+sets it up from `origin`. Run `apl init` the first time a repository uses `apl`, or to choose where a clone keeps docs:
+
 ```bash
 apl init                  # sync docs with origin
 apl init --remote mine    # or with another git remote

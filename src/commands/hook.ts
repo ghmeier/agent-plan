@@ -8,6 +8,7 @@ import { readTextIfExists } from "../lib/fs";
 import { branchExists } from "../lib/git";
 import { currentBranch, currentLinkOfBranch, readRecordedLinks } from "../lib/links";
 import { findRepoRoot } from "../lib/paths";
+import { setUpFromOrigin } from "../lib/self-setup";
 import { ensureStore } from "../lib/worktree";
 import { findDocs } from "./ls";
 import { pullDocs } from "./pull";
@@ -15,13 +16,31 @@ import { syncPlans } from "./sync";
 
 /**
  * The plugin enables these hooks in every repo, so they act only where the
- * docs branch exists, and check that without fetching or creating anything.
+ * docs branch exists locally. At session start `setUpFromOrigin` runs first and
+ * creates it when origin has one.
  */
 async function docsEnabledHere(): Promise<boolean> {
   try {
     const repoRoot = await findRepoRoot();
     return await branchExists(repoRoot, (await readConfig(repoRoot)).branch);
   } catch {
+    return false;
+  }
+}
+
+/**
+ * Sets up a new clone, so that nobody has to run `apl init` in a repo that
+ * already keeps docs. Returns false when that failed, after saying why.
+ */
+async function setUpNewClone(): Promise<boolean> {
+  try {
+    if (await setUpFromOrigin()) console.log("apl set itself up from origin's docs branch.");
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.log(
+      `apl could not set itself up from origin's docs branch: ${message.trim().replace(/\s*\n\s*/g, " ")}`,
+    );
     return false;
   }
 }
@@ -109,6 +128,7 @@ export function registerHook(program: Command): void {
     .command("hook <event>", { hidden: true })
     .description("Run the agent plugin's hook for an event (session-start or stop)")
     .action(async (event: string) => {
+      if (event === "session-start" && !(await setUpNewClone())) return;
       if (!(await docsEnabledHere())) return;
       if (event === "session-start") {
         await sessionStart();
