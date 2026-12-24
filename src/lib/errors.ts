@@ -8,6 +8,16 @@ export class AgentPlanError extends Error {
   }
 }
 
+export class SyncError extends AgentPlanError {
+  constructor(
+    message: string,
+    public readonly fingerprint: string,
+  ) {
+    super(message);
+    this.name = "SyncError";
+  }
+}
+
 export class NotInitializedError extends AgentPlanError {
   constructor() {
     super(

@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
-import { AgentPlanError } from "../lib/errors";
+import { AgentPlanError, SyncError } from "../lib/errors";
 import { runGit, SKIP_CODE_HOOKS } from "../lib/git";
 import { withStoreLock } from "../lib/lock";
 import { info, success } from "../lib/output";
@@ -66,10 +66,11 @@ export async function syncPlans(options: SyncOptions = {}): Promise<void> {
       repoRoot,
     );
     if (push.exitCode !== 0) {
-      throw new AgentPlanError(
+      throw new SyncError(
         `push failed: ${push.stderr.trim()}\n` +
           `If you can't push to '${remote}', keep docs in this repo with 'apl init --local', ` +
           "or sync with a remote you own with 'apl init --remote <name>'.",
+        "push failed",
       );
     }
 

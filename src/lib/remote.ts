@@ -1,6 +1,6 @@
 import { isatty } from "node:tty";
 import { DEFAULT_CONFIG, type PlanConfig } from "../types";
-import { AgentPlanError } from "./errors";
+import { AgentPlanError, SyncError } from "./errors";
 import { DOCS_ROOT_SUBJECT, execGit, FINDER_FILE, type GitOptions, runGit } from "./git";
 
 export function upstreamRef(remote: string, config: PlanConfig): string {
@@ -64,7 +64,7 @@ export async function fetchDocsBranch(
   const fetch = await runGit(["fetch", remote, docsRefspec(remote, config)], repoRoot, options);
   if (fetch.exitCode === 0) return true;
   if (fetch.stderr.includes("couldn't find remote ref")) return false;
-  throw new AgentPlanError(`fetch failed: ${fetch.stderr.trim()}`);
+  throw new SyncError(`fetch failed: ${fetch.stderr.trim()}`, "fetch failed");
 }
 
 function docsRefspec(remote: string, config: PlanConfig): string {
@@ -133,6 +133,7 @@ export async function rebaseOntoRemote(storeDir: string, upstream: string): Prom
   if (rebase.exitCode === 0) return;
 
   const conflicted = await runGit(["diff", "--name-only", "--diff-filter=U"], storeDir);
+  const conflictingBlobs = await runGit(["ls-files", "--unmerged"], storeDir);
   await runGit(["rebase", "--abort"], storeDir);
 
   const files = conflicted.stdout.trim().split("\n").filter(Boolean);
@@ -140,12 +141,13 @@ export async function rebaseOntoRemote(storeDir: string, upstream: string): Prom
     throw new Error(`git rebase ${upstream} failed: ${rebase.stderr.trim()}`);
   }
 
-  throw new AgentPlanError(
+  throw new SyncError(
     `Your doc changes conflict with ${upstream} in: ${files.join(", ")}. ` +
       "Nothing was pushed and your local commits are unchanged. To resolve: " +
       `run 'git -C ${storeDir} rebase ${upstream}', fix the conflicts, ` +
       `'git -C ${storeDir} add' the files, 'git -C ${storeDir} rebase --continue', ` +
       "then 'apl sync' again.",
+    conflictingBlobs.stdout,
   );
 }
 
