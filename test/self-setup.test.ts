@@ -131,6 +131,48 @@ describe("session start in a new clone", () => {
   );
 
   test(
+    "a session in the folder above several clones sets up and publishes those with docs",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using unreachable = await createRemote();
+      await using temp = await createTempDir();
+      const shop = join(temp.dir, "shop");
+      for (const name of ["broken", "shop"]) {
+        await git(temp.dir, ["clone", "-b", "main", remote.dir, join(temp.dir, name)]);
+      }
+      await Bun.write(join(temp.dir, "broken", ".apl", "draft.md"), "# Draft\n");
+      await git(temp.dir, ["init", join(temp.dir, "without-docs")]);
+
+      const started = await startSession(temp.dir);
+
+      expect(started.stdout).toStartWith("In broken/:\napl could not set itself up");
+      expect(started.stdout).toEndWith(`In shop/:\n${SET_UP_LINE}${SESSION_OUTPUT}`);
+      expect(started.stdout).not.toContain("without-docs");
+
+      await git(join(temp.dir, "broken"), ["fetch", "origin", "apl:apl"]);
+      await git(join(temp.dir, "broken"), [
+        "remote",
+        "set-url",
+        "origin",
+        `${unreachable.dir}-gone`,
+      ]);
+      await rm(join(temp.dir, "broken", ".apl"), { recursive: true });
+      await apl(join(temp.dir, "broken"), ["new", "plan", "unpublished"]);
+      await apl(shop, ["new", "plan", "published"]);
+
+      const stopped = await apl(temp.dir, ["hook", "stop"]);
+
+      expect(stopped.exitCode).toBe(2);
+      expect(stopped.stderr).toContain("broken: apl could not publish doc edits");
+      expect(await git(remote.dir, ["ls-tree", "-r", "--name-only", "apl"])).toContain(
+        "plan/published.md",
+      );
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
     "sessions starting at once in two worktrees share one set-up",
     async () => {
       await using remote = await createRemote();
