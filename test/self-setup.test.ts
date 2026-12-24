@@ -22,6 +22,7 @@ import {
   writeScript,
 } from "./harness";
 
+const PLUGIN_HOOKS_DIR = join(import.meta.dir, "..", "plugins", "agent-plan", "hooks");
 const REMOTE_TEST_TIMEOUT_MS = 20_000;
 
 const SET_UP_LINE = "apl set itself up from origin's docs branch.\n";
@@ -513,19 +514,27 @@ describe("session start in a new clone", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
-  test.each(["session-start", "stop"])(
-    "hook %s does nothing in a directory that was deleted",
-    async (event) => {
-      await using temp = await createTempDir();
+  test.each([
+    ["hooks.json", "SessionStart"],
+    ["hooks.json", "Stop"],
+    ["codex-hooks.json", "SessionStart"],
+    ["codex-hooks.json", "Stop"],
+  ])("the plugin's %s does nothing at %s in a directory that was deleted", async (file, event) => {
+    await using temp = await createTempDir();
+    const { hooks } = await Bun.file(join(PLUGIN_HOOKS_DIR, file)).json();
+    const { command } = hooks[event][0].hooks[0];
 
-      const result = await run(
-        ["sh", "-c", `mkdir gone && cd gone && rmdir ../gone && apl hook ${event}`],
-        temp.dir,
-      );
+    // The compiled binary fails in such a directory before it reaches our code.
+    await writeScript(join(temp.dir, "apl"), "echo it ran; exit 1");
 
-      expect(result).toMatchObject({ exitCode: 0, stdout: "" });
-    },
-  );
+    const result = await run(
+      ["sh", "-c", 'mkdir gone && cd gone && rmdir ../gone && exec sh -c "$1"', "sh", command],
+      temp.dir,
+      { env: { PATH: `${temp.dir}:${process.env.PATH}` } },
+    );
+
+    expect(result).toMatchObject({ exitCode: 0, stdout: "" });
+  });
 
   test(
     "docs that can't be read are reported in the session's context",
