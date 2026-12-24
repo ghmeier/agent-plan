@@ -1,7 +1,7 @@
 import type { Command } from "commander";
 import { readConfig } from "../lib/config";
 import { AgentPlanError } from "../lib/errors";
-import { execGit } from "../lib/git";
+import { execGit, type GitOptions } from "../lib/git";
 import { withStoreLock } from "../lib/lock";
 import { info, success } from "../lib/output";
 import { findRepoRoot } from "../lib/paths";
@@ -20,7 +20,9 @@ import { skipMessage } from "./sync";
  * Brings in teammates' doc changes without publishing anything. Pending
  * edits are committed locally first, because rebasing needs a clean store.
  */
-export async function pullDocs(options: { quiet?: boolean } = {}): Promise<void> {
+export async function pullDocs(
+  options: { quiet?: boolean; fetch?: GitOptions } = {},
+): Promise<void> {
   const repoRoot = await findRepoRoot();
   await withStoreLock(repoRoot, async () => {
     const config = await readConfig(repoRoot);
@@ -38,7 +40,7 @@ export async function pullDocs(options: { quiet?: boolean } = {}): Promise<void>
     await commitPlans({ quiet: true });
 
     const before = await execGit(["rev-parse", "HEAD"], storeDir);
-    if (await fetchDocsBranch(repoRoot, remote, config)) {
+    if (await fetchDocsBranch(repoRoot, remote, config, options.fetch)) {
       await rebaseOntoRemote(storeDir, upstreamRef(remote, config));
     }
     const after = await execGit(["rev-parse", "HEAD"], storeDir);

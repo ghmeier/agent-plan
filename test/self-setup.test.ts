@@ -5,6 +5,7 @@ import {
   addOrigin,
   apl,
   type CommandResult,
+  commitCode,
   createInitializedRepo,
   createRemote,
   createRepo,
@@ -12,6 +13,7 @@ import {
   createTempDir,
   git,
   type Repo,
+  run,
   type TempDir,
 } from "./harness";
 
@@ -55,6 +57,48 @@ function isRunning(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/** Waits for `file` to have content, which a stand-in for ssh or the remote writes when it starts. */
+async function waitForContent(file: string): Promise<string> {
+  while (true) {
+    const content = await Bun.file(file)
+      .text()
+      .catch(() => "");
+    if (content !== "") return content;
+    await Bun.sleep(50);
+  }
+}
+
+async function writeScript(path: string, body: string): Promise<void> {
+  await Bun.write(path, `#!/bin/sh\n${body}\n`);
+  await chmod(path, 0o755);
+}
+
+/** Makes `repo` reach origin through an ssh that never answers. Returns the file it logs its pid and arguments to. */
+async function hangOrigin(repo: Repo, scratch: TempDir): Promise<string> {
+  const ssh = join(scratch.dir, "ssh");
+  const log = join(scratch.dir, "log");
+  await writeScript(ssh, `echo "$$ prompt=$GIT_TERMINAL_PROMPT $*" >> ${log}\nexec sleep 60`);
+  await git(repo.dir, ["remote", "add", "origin", "ssh://git@example.com/repo.git"]);
+  await git(repo.dir, ["config", "core.sshCommand", ssh]);
+  await git(repo.dir, ["config", "ssh.variant", "ssh"]);
+  return log;
+}
+
+/** Holds the store lock as this process. Returns a function that releases it. */
+async function holdStoreLock(repo: Repo): Promise<() => Promise<void>> {
+  const lockDir = join(repo.dir, ".git", "agent-plan", "store.lock");
+  await mkdir(lockDir, { recursive: true });
+  await Bun.write(join(lockDir, "pid"), String(process.pid));
+  return () => rm(lockDir, { recursive: true });
+}
+
+async function expectToEnd(pid: number): Promise<void> {
+  // A killed process stays visible until init collects it.
+  const deadline = Date.now() + 5_000;
+  while (isRunning(pid) && Date.now() < deadline) await Bun.sleep(50);
+  expect(isRunning(pid)).toBe(false);
 }
 
 describe("session start in a new clone", () => {
@@ -147,6 +191,8 @@ describe("session start in a new clone", () => {
       expect(await startSession(repo.dir)).toEqual(NOTHING);
       expect(await docsBranch(repo)).toBe("");
       expect(await git(remote.dir, ["branch", "--list"])).toBe("");
+      // A URL can hold a token.
+      expect(await Bun.file(memory).text()).not.toContain(remote.dir);
 
       await publishDocs(remote);
       expect(await startSession(repo.dir)).toEqual(NOTHING);
@@ -205,26 +251,14 @@ describe("session start in a new clone", () => {
     async () => {
       await using repo = await createRepo();
       await using temp = await createTempDir();
-      const ssh = join(temp.dir, "ssh");
-      const log = join(temp.dir, "log");
-      await Bun.write(
-        ssh,
-        `#!/bin/sh\necho "$$ prompt=$GIT_TERMINAL_PROMPT $*" >> ${log}\nexec sleep 60\n`,
-      );
-      await chmod(ssh, 0o755);
-      await git(repo.dir, ["remote", "add", "origin", "ssh://git@example.com/repo.git"]);
-      await git(repo.dir, ["config", "core.sshCommand", ssh]);
-      await git(repo.dir, ["config", "ssh.variant", "ssh"]);
+      const log = await hangOrigin(repo, temp);
 
       const result = await startSession(repo.dir, { GIT_TERMINAL_PROMPT: "1" });
 
       expect(result).toEqual(NOTHING);
       const call = await Bun.file(log).text();
       expect(call).toContain("prompt=0 -o BatchMode=yes");
-      // The killed process stays visible until init collects it.
-      const deadline = Date.now() + 5_000;
-      while (isRunning(Number.parseInt(call, 10)) && Date.now() < deadline) await Bun.sleep(50);
-      expect(isRunning(Number.parseInt(call, 10))).toBe(false);
+      await expectToEnd(Number.parseInt(call, 10));
     },
     REMOTE_TEST_TIMEOUT_MS,
   );
@@ -251,27 +285,222 @@ describe("session start in a new clone", () => {
     REMOTE_TEST_TIMEOUT_MS,
   );
 
-  test(
-    "files already in .apl/ stay there until someone runs apl init",
-    async () => {
+  test.each(["main", "current", "another"] as const)(
+    "files already in the %s checkout's .apl/ stop the set-up until someone runs apl init",
+    async (place) => {
       await using remote = await createRemote();
       await publishDocs(remote);
-      await using repo = await createRepoWithOrigin(remote);
-      const draft = join(repo.storeDir, "plan", "draft.md");
+      await using main = await createRepoWithOrigin(remote);
+      await using current = await createSecondaryCheckout(main);
+      await using another = await createSecondaryCheckout(main);
+      const { dir, storeDir } = { main, current, another }[place];
+      const draft = join(storeDir, "plan", "draft.md");
       await Bun.write(draft, "# Draft\n");
 
-      const refused = await startSession(repo.dir);
+      const refused = await startSession(current.dir);
 
       expect(refused).toMatchObject({ exitCode: 0, stderr: "" });
-      expect(refused.stdout).toContain("already has files. Run 'apl init'");
-      expect(await docsBranch(repo)).toBe("");
+      expect(refused.stdout).toContain(`${storeDir} already has files. Run 'apl init' in ${dir}`);
+      expect(await docsBranch(main)).toBe("");
       expect(await Bun.file(draft).exists()).toBe(true);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );
 
   test(
-    "a branch of code that is also named apl is not taken for docs",
+    "a file at .apl in a secondary checkout is refused before anything is checked out",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using repo = await createRepoWithOrigin(remote);
+      await using checkout = await createSecondaryCheckout(repo);
+      await Bun.write(checkout.storeDir, "in the way");
+      const checkouts = join(repo.dir, ".git", "checkouts.log");
+      await writeScript(
+        join(repo.dir, ".git", "hooks", "post-checkout"),
+        `echo ran >> ${checkouts}`,
+      );
+
+      const refused = await startSession(checkout.dir);
+
+      expect(refused).toMatchObject({ exitCode: 0, stderr: "" });
+      expect(refused.stdout).toContain(`${checkout.storeDir} already exists`);
+      expect(await Bun.file(checkouts).exists()).toBe(false);
+      expect(await docsBranch(repo)).toBe("");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a set-up that fails after checking out the docs removes them again",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using repo = await createRepoWithOrigin(remote);
+      const config = join(repo.dir, ".git", "agent-plan", "config.json");
+      await mkdir(config, { recursive: true });
+
+      const failed = await startSession(repo.dir);
+
+      expect(failed.exitCode).toBe(0);
+      expect(failed.stdout).toContain("could not set itself up");
+      expect(await docsBranch(repo)).toBe("");
+      expect(await Bun.file(join(repo.storeDir, HANDOFF)).exists()).toBe(false);
+
+      await rm(config, { recursive: true });
+      expect((await startSession(repo.dir)).stdout).toBe(SET_UP_LINE + SESSION_OUTPUT);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a shallow clone of every branch sets itself up and keeps its code shallow",
+    async () => {
+      await using remote = await createRemote();
+      await using author = await createRepoWithOrigin(remote);
+      await commitCode(author, "second.txt");
+      await git(author.dir, ["push", "origin", "main"]);
+      await apl(author.dir, ["init"]);
+      await apl(author.dir, ["new", "handoff", "search", "--title", "Search ranking"]);
+      await apl(author.dir, ["sync"]);
+      await using temp = await createTempDir();
+      const clone = join(temp.dir, "clone");
+      const url = `file://${remote.dir}`;
+      await git(temp.dir, [
+        ...["clone", "--depth", "1", "--no-single-branch", "-b", "main", url, clone],
+      ]);
+
+      const result = await startSession(clone);
+
+      expect(result.stdout).toBe(SET_UP_LINE + SESSION_OUTPUT);
+      expect(await git(clone, ["rev-list", "--count", "main"])).toBe("1");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test.each([
+    {
+      fetch: "set-up's",
+      hangingCall: 2,
+      output: /^apl could not set itself up .*took longer.*\n$/,
+    },
+    {
+      fetch: "first pull's",
+      hangingCall: 3,
+      output: /^apl set itself up .*\napl could not pull .*took longer.*\nThis repo keeps/,
+    },
+  ])(
+    "the $fetch fetch is given up on when it hangs, and the store lock is released",
+    async ({ hangingCall, output }) => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using repo = await createRepoWithOrigin(remote);
+      await using temp = await createTempDir();
+      const uploadPack = join(temp.dir, "upload-pack");
+      const calls = join(temp.dir, "calls");
+      await writeScript(
+        uploadPack,
+        `echo call >> ${calls}\n[ $(wc -l < ${calls}) -eq ${hangingCall} ] && exec sleep 60\nexec git-upload-pack "$@"`,
+      );
+      await git(repo.dir, ["config", "remote.origin.uploadpack", uploadPack]);
+
+      const result = await startSession(repo.dir, { APL_FETCH_TIMEOUT_MS: "3000" });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toMatch(output);
+      expect((await startSession(repo.dir)).stdout).toEndWith(SESSION_OUTPUT);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a session told to stop ends the ssh process it is waiting for",
+    async () => {
+      await using repo = await createRepo();
+      await using temp = await createTempDir();
+      const log = await hangOrigin(repo, temp);
+
+      const result = await run(
+        [
+          "sh",
+          "-c",
+          `apl hook session-start & until [ -s ${log} ]; do sleep 0.1; done; kill -TERM $!; wait $!`,
+        ],
+        repo.dir,
+      );
+
+      expect(result.exitCode).toBe(128 + 15);
+      await expectToEnd(Number.parseInt(await waitForContent(log), 10));
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a session that waited for the store lock leaves the set-up another one finished",
+    async () => {
+      await using remote = await createRemote();
+      await publishDocs(remote);
+      await using repo = await createRepoWithOrigin(remote);
+      await using temp = await createTempDir();
+      const uploadPack = join(temp.dir, "upload-pack");
+      const asked = join(temp.dir, "asked");
+      await writeScript(uploadPack, `echo asked >> ${asked}\nexec git-upload-pack "$@"`);
+      await git(repo.dir, ["config", "remote.origin.uploadpack", uploadPack]);
+      const release = await holdStoreLock(repo);
+
+      const waiting = startSession(repo.dir);
+      await waitForContent(asked);
+      // As a child of the lock's holder, this init doesn't wait for it.
+      const init = await apl(repo.dir, ["init"], {
+        env: { APL_LOCK_HOLDER: String(process.pid) },
+      });
+      await release();
+
+      expect(init.exitCode).toBe(0);
+      expect(await waiting).toEqual({ ...NOTHING, stdout: SESSION_OUTPUT });
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "apl init waits while a session is setting the clone up",
+    async () => {
+      await using repo = await createRepo();
+      const release = await holdStoreLock(repo);
+
+      const init = apl(repo.dir, ["init"]);
+      await Bun.sleep(1_000);
+      const branchWhileHeld = await docsBranch(repo);
+      await release();
+
+      expect((await init).exitCode).toBe(0);
+      expect(branchWhileHeld).toBe("");
+      expect(await docsBranch(repo)).toContain("apl");
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a post-checkout hook that runs apl init doesn't wait for the init that triggered it",
+    async () => {
+      await using repo = await createRepo();
+      const log = join(repo.dir, ".git", "hook.log");
+      await writeScript(
+        join(repo.dir, ".git", "hooks", "post-checkout"),
+        `apl init >> ${log} 2>&1`,
+      );
+
+      const result = await apl(repo.dir, ["init"]);
+
+      expect(result.exitCode).toBe(0);
+      expect(await Bun.file(log).text()).toContain("already initialized");
+      expect((await apl(repo.dir, ["new", "plan", "after"])).exitCode).toBe(0);
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a branch of code that is also named apl is not taken for docs, which is remembered",
     async () => {
       await using remote = await createRemote();
       await using repo = await createRepoWithOrigin(remote);
@@ -280,7 +509,10 @@ describe("session start in a new clone", () => {
       expect(await startSession(repo.dir)).toEqual(NOTHING);
 
       expect(await docsBranch(repo)).toBe("");
-      expect(await Bun.file(join(repo.dir, ".apl")).exists()).toBe(false);
+
+      await git(repo.dir, ["push", "origin", "--delete", "apl"]);
+      await publishDocs(remote);
+      expect(await startSession(repo.dir)).toEqual(NOTHING);
     },
     REMOTE_TEST_TIMEOUT_MS,
   );

@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, type PlanConfig } from "../types";
 import { AgentPlanError } from "./errors";
-import { execGit, runGit } from "./git";
+import { DOCS_ROOT_SUBJECT, execGit, type GitOptions, runGit } from "./git";
 
 export function upstreamRef(remote: string, config: PlanConfig): string {
   return `${remote}/${config.branch}`;
@@ -47,12 +47,52 @@ export async function fetchDocsBranch(
   repoRoot: string,
   remote: string,
   config: PlanConfig,
+  options: GitOptions = {},
 ): Promise<boolean> {
-  const refspec = `+refs/heads/${config.branch}:refs/remotes/${upstreamRef(remote, config)}`;
-  const fetch = await runGit(["fetch", remote, refspec], repoRoot);
+  const fetch = await runGit(["fetch", remote, docsRefspec(remote, config)], repoRoot, options);
   if (fetch.exitCode === 0) return true;
   if (fetch.stderr.includes("couldn't find remote ref")) return false;
   throw new AgentPlanError(`fetch failed: ${fetch.stderr.trim()}`);
+}
+
+function docsRefspec(remote: string, config: PlanConfig): string {
+  return `+refs/heads/${config.branch}:refs/remotes/${upstreamRef(remote, config)}`;
+}
+
+/**
+ * Whether the fetched docs branch grew from one apl made, rather than being
+ * code under the same name. A clone made with --depth can have the branch
+ * without its first commit, so there the rest of its history is fetched
+ * before answering no.
+ */
+export async function isDocsHistory(
+  repoRoot: string,
+  remote: string,
+  config: PlanConfig,
+  options: GitOptions = {},
+): Promise<boolean> {
+  const upstream = upstreamRef(remote, config);
+  if (await startsWithDocsRoot(repoRoot, upstream)) return true;
+  if ((await execGit(["rev-parse", "--is-shallow-repository"], repoRoot)) !== "true") return false;
+
+  const deepen = await runGit(
+    ["fetch", `--depth=${WHOLE_HISTORY_DEPTH}`, remote, docsRefspec(remote, config)],
+    repoRoot,
+    options,
+  );
+  if (deepen.exitCode !== 0) throw new AgentPlanError(`fetch failed: ${deepen.stderr.trim()}`);
+  return startsWithDocsRoot(repoRoot, upstream);
+}
+
+/**
+ * More commits than any docs branch has. Not --unshallow, nor the 2147483647 it
+ * stands for: git then fetches the full history of the code as well.
+ */
+const WHOLE_HISTORY_DEPTH = 1_000_000;
+
+async function startsWithDocsRoot(repoRoot: string, ref: string): Promise<boolean> {
+  const roots = await execGit(["log", "--max-parents=0", "--format=%s", ref], repoRoot);
+  return roots.split("\n").includes(DOCS_ROOT_SUBJECT);
 }
 
 /** Creates the local docs branch from the remote's. Returns false when the remote has none. */

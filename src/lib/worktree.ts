@@ -36,7 +36,7 @@ interface WorktreeEntry {
   branch?: string;
 }
 
-async function listWorktrees(repoRoot: string): Promise<WorktreeEntry[]> {
+export async function listWorktrees(repoRoot: string): Promise<WorktreeEntry[]> {
   const output = await execGit(["worktree", "list", "--porcelain"], repoRoot);
   const entries: WorktreeEntry[] = [];
   for (const line of output.split("\n")) {

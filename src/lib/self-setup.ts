@@ -1,18 +1,34 @@
+import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_CONFIG } from "../types";
 import { writeConfig } from "./config";
-import { AgentPlanError } from "./errors";
+import { AgentPlanError, StorePathOccupiedError } from "./errors";
 import { fileExists, readTextIfExists } from "./fs";
-import { branchExists, execGit, forbidGitPrompts, isDocsHistory, runGit } from "./git";
+import { branchExists, execGit, forbidGitPrompts, type GitOptions, runGit } from "./git";
 import { withStoreLock } from "./lock";
-import { findRepoRoot, getConfigPath, getGitCommonDir, getStoreDir, getStoreLink } from "./paths";
-import { fetchDocsBranch, upstreamRef } from "./remote";
-import { ensureStore } from "./worktree";
+import {
+  findRepoRoot,
+  getConfigPath,
+  getGitCommonDir,
+  getStoreDir,
+  getStoreLink,
+  realpathSafe,
+} from "./paths";
+import { fetchDocsBranch, isDocsHistory, upstreamRef } from "./remote";
+import { ensureStore, listWorktrees } from "./worktree";
 
 const REMOTE = "origin";
 const CHECK_TIMEOUT_MS = 5_000;
 const REMEMBER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Limits each fetch at the first session start, which holds the store lock and
+ * keeps the session waiting. APL_FETCH_TIMEOUT_MS overrides it.
+ */
+export const FIRST_FETCH: GitOptions = {
+  timeoutMs: Number(process.env.APL_FETCH_TIMEOUT_MS) || 45_000,
+};
 
 /**
  * Sets up docs in a clone that has never been set up, when origin has the docs
@@ -31,7 +47,7 @@ export async function setUpFromOrigin(): Promise<boolean> {
       await rememberNoDocs(repoRoot);
       return false;
     }
-    await assertNoStrayFiles(repoRoot);
+    await assertNothingInTheWay(repoRoot);
     await setUp(repoRoot);
     return true;
   });
@@ -50,13 +66,13 @@ async function isNewClone(repoRoot: string): Promise<boolean> {
 
 /**
  * Asks origin for the docs branch. The plugin runs this in every repo, so a
- * "no" is remembered for a day, together with the URL that gave it. A failure
+ * "no" is remembered for a day, together with a hash of the URL that gave it. A failure
  * to ask isn't remembered.
  */
 async function originHasDocs(repoRoot: string): Promise<boolean> {
-  const url = await originUrl(repoRoot);
+  const origin = await originId(repoRoot);
   const memory = await getMemoryPath(repoRoot);
-  if ((await readTextIfExists(memory)) === url) {
+  if ((await readTextIfExists(memory)) === origin) {
     const { mtimeMs } = await stat(memory);
     if (Date.now() - mtimeMs < REMEMBER_MS) return false;
   }
@@ -74,8 +90,10 @@ async function originHasDocs(repoRoot: string): Promise<boolean> {
   return false;
 }
 
-function originUrl(repoRoot: string): Promise<string> {
-  return execGit(["remote", "get-url", REMOTE], repoRoot);
+/** Hashed because the URL can hold a token. Read from config because `git remote get-url` can add one. */
+async function originId(repoRoot: string): Promise<string> {
+  const url = await execGit(["config", "--get", `remote.${REMOTE}.url`], repoRoot);
+  return createHash("sha256").update(url).digest("hex");
 }
 
 async function getMemoryPath(repoRoot: string): Promise<string> {
@@ -85,27 +103,37 @@ async function getMemoryPath(repoRoot: string): Promise<string> {
 async function rememberNoDocs(repoRoot: string): Promise<void> {
   const memory = await getMemoryPath(repoRoot);
   await mkdir(path.dirname(memory), { recursive: true });
-  await writeFile(memory, await originUrl(repoRoot));
+  await writeFile(memory, await originId(repoRoot));
 }
 
 /** Fetches origin's docs branch. Returns false when that branch holds something else, such as code. */
 async function fetchedDocs(repoRoot: string): Promise<boolean> {
   return (
-    (await fetchDocsBranch(repoRoot, REMOTE, DEFAULT_CONFIG)) &&
-    (await isDocsHistory(repoRoot, upstreamRef(REMOTE, DEFAULT_CONFIG)))
+    (await fetchDocsBranch(repoRoot, REMOTE, DEFAULT_CONFIG, FIRST_FETCH)) &&
+    (await isDocsHistory(repoRoot, REMOTE, DEFAULT_CONFIG, FIRST_FETCH))
   );
 }
 
-/** `apl init` moves such files into the docs, and the next sync publishes them. */
-async function assertNoStrayFiles(repoRoot: string): Promise<void> {
-  for (const directory of [await getStoreDir(repoRoot), getStoreLink(repoRoot)]) {
-    const isDirectory = await lstat(directory).then(
-      (entry) => entry.isDirectory(),
-      () => false,
-    );
-    if (isDirectory && (await readdir(directory)).length > 0) {
+/**
+ * Refuses when a checkout has files in `.apl/`, since apl moves them into the
+ * docs once it runs there and the next sync publishes them. Also refuses when
+ * the store or this checkout's link to it can't be created.
+ */
+async function assertNothingInTheWay(repoRoot: string): Promise<void> {
+  const needed = [await getStoreDir(repoRoot), getStoreLink(repoRoot)];
+  for (const storePath of needed) {
+    const existing = await lstat(storePath).catch(() => null);
+    if (existing && !existing.isDirectory() && !existing.isSymbolicLink()) {
+      throw new StorePathOccupiedError(storePath);
+    }
+  }
+
+  const checkouts = (await listWorktrees(repoRoot)).map((worktree) => getStoreLink(worktree.path));
+  for (const directory of new Set([...needed, ...checkouts])) {
+    const existing = await lstat(directory).catch(() => null);
+    if (existing?.isDirectory() && (await readdir(directory)).length > 0) {
       throw new AgentPlanError(
-        `${directory} already has files. Run 'apl init' to move them into the docs`,
+        `${directory} already has files. Run 'apl init' in ${path.dirname(directory)} to move them into the docs`,
       );
     }
   }
@@ -118,9 +146,22 @@ async function setUp(repoRoot: string): Promise<void> {
     await ensureStore(repoRoot, DEFAULT_CONFIG);
     await writeConfig(repoRoot, DEFAULT_CONFIG);
   } catch (err) {
-    // Without this the clone would look set up, and later sessions would fail
-    // on it instead of trying again. Git refuses once the store is checked out.
-    await runGit(["branch", "-D", branch], repoRoot);
+    // Otherwise the clone would look set up, and later sessions would fail on
+    // it instead of trying again.
+    await undoSetUp(repoRoot);
     throw err;
   }
+}
+
+/** Without --force, git keeps a store that has gained files since, and then its branch too. */
+async function undoSetUp(repoRoot: string): Promise<void> {
+  const { branch } = DEFAULT_CONFIG;
+  const storeDir = await realpathSafe(await getStoreDir(repoRoot));
+  // The branch is new, so a store that has it checked out is new as well.
+  for (const worktree of await listWorktrees(repoRoot)) {
+    if (worktree.branch === branch && (await realpathSafe(worktree.path)) === storeDir) {
+      await runGit(["worktree", "remove", worktree.path], repoRoot);
+    }
+  }
+  await runGit(["branch", "-D", branch], repoRoot);
 }

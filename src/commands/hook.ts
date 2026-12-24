@@ -5,10 +5,10 @@ import { readDocTypes } from "../lib/doc-types";
 import { AgentPlanError } from "../lib/errors";
 import { parseFrontmatter } from "../lib/frontmatter";
 import { readTextIfExists } from "../lib/fs";
-import { branchExists } from "../lib/git";
+import { branchExists, type GitOptions } from "../lib/git";
 import { currentBranch, currentLinkOfBranch, readRecordedLinks } from "../lib/links";
 import { findRepoRoot } from "../lib/paths";
-import { setUpFromOrigin } from "../lib/self-setup";
+import { FIRST_FETCH, setUpFromOrigin } from "../lib/self-setup";
 import { ensureStore } from "../lib/worktree";
 import { findDocs } from "./ls";
 import { pullDocs } from "./pull";
@@ -30,18 +30,19 @@ async function docsEnabledHere(): Promise<boolean> {
 
 /**
  * Sets up a new clone, so that nobody has to run `apl init` in a repo that
- * already keeps docs. Returns false when that failed, after saying why.
+ * already keeps docs. Says so, or why it failed.
  */
-async function setUpNewClone(): Promise<boolean> {
+async function setUpNewClone(): Promise<"done" | "not needed" | "failed"> {
   try {
-    if (await setUpFromOrigin()) console.log("apl set itself up from origin's docs branch.");
-    return true;
+    if (!(await setUpFromOrigin())) return "not needed";
+    console.log("apl set itself up from origin's docs branch.");
+    return "done";
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.log(
       `apl could not set itself up from origin's docs branch: ${message.trim().replace(/\s*\n\s*/g, " ")}`,
     );
-    return false;
+    return "failed";
   }
 }
 
@@ -53,9 +54,9 @@ async function setUpNewClone(): Promise<boolean> {
  * that output rather than failing the hook, so the session still starts with
  * the list.
  */
-async function sessionStart(): Promise<void> {
+async function sessionStart(options: { fetch?: GitOptions }): Promise<void> {
   try {
-    await pullDocs({ quiet: true });
+    await pullDocs({ quiet: true, fetch: options.fetch });
   } catch (err) {
     const message = err instanceof AgentPlanError ? err.message : String(err);
     console.log(`apl could not pull teammates' doc changes: ${message}`);
@@ -128,10 +129,11 @@ export function registerHook(program: Command): void {
     .command("hook <event>", { hidden: true })
     .description("Run the agent plugin's hook for an event (session-start or stop)")
     .action(async (event: string) => {
-      if (event === "session-start" && !(await setUpNewClone())) return;
+      const setUp = event === "session-start" ? await setUpNewClone() : "not needed";
+      if (setUp === "failed") return;
       if (!(await docsEnabledHere())) return;
       if (event === "session-start") {
-        await sessionStart();
+        await sessionStart({ fetch: setUp === "done" ? FIRST_FETCH : undefined });
         await printLinkedDocs();
       } else if (event === "stop") {
         await stop();

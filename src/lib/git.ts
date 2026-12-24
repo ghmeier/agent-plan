@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export interface GitResult {
   exitCode: number;
@@ -49,31 +50,76 @@ export async function runGit(
   proc.stderr.setEncoding("utf8").on("data", (chunk: string) => {
     stderr += chunk;
   });
-  let timer: NodeJS.Timeout | undefined;
-  const exitCode = await new Promise<number>((resolve, reject) => {
+  const closed = new Promise<number>((resolve, reject) => {
     proc.on("error", reject);
     proc.on("close", (code) => resolve(code ?? 1));
-    if (timeoutMs === undefined) return;
-    timer = setTimeout(() => {
-      killGroup(proc);
-      // A process that left the group could hold the pipes open, so this
-      // doesn't wait for them to close.
-      proc.stdout.destroy();
-      proc.stderr.destroy();
-      resolve(1);
-    }, timeoutMs);
-  }).finally(() => clearTimeout(timer));
+  });
+  if (timeoutMs === undefined) return { exitCode: await closed, stdout, stderr };
 
+  const exitCode = await endAfter(proc, closed, timeoutMs);
+  if (exitCode === null) {
+    return { exitCode: 1, stdout, stderr: `git ${args[0]} took longer than ${timeoutMs / 1000}s` };
+  }
   return { exitCode, stdout, stderr };
 }
 
-function killGroup(proc: ChildProcess): void {
+const KILL_GRACE_MS = 1_000;
+const TERMINATING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/**
+ * Waits for a detached git command, and ends its whole process group after
+ * `timeoutMs`, returning null, or when apl itself is told to stop. Being in
+ * its own group, git doesn't get the terminal's signals.
+ */
+async function endAfter(
+  proc: ChildProcess,
+  closed: Promise<number>,
+  timeoutMs: number,
+): Promise<number | null> {
+  let wake = () => {};
+  let received: NodeJS.Signals | undefined;
+  const interrupted = new Promise<null>((resolve) => {
+    wake = () => resolve(null);
+  });
+  const onSignal = (signal: NodeJS.Signals) => {
+    received = signal;
+    wake();
+  };
+  const timer = setTimeout(wake, timeoutMs);
+  for (const signal of TERMINATING_SIGNALS) process.on(signal, onSignal);
+
+  try {
+    const exitCode = await Promise.race([closed, interrupted]);
+    if (exitCode !== null) return exitCode;
+
+    // Git removes its lock files on SIGTERM but not on SIGKILL, and a lock file
+    // left behind makes later git commands fail.
+    signalGroup(proc, "SIGTERM");
+    const grace = new AbortController();
+    await Promise.race([
+      closed,
+      sleep(KILL_GRACE_MS, undefined, { signal: grace.signal }).catch(() => {}),
+    ]);
+    grace.abort();
+    signalGroup(proc, "SIGKILL");
+    // A process that left the group could still hold the pipes open.
+    proc.stdout?.destroy();
+    proc.stderr?.destroy();
+    return null;
+  } finally {
+    clearTimeout(timer);
+    for (const signal of TERMINATING_SIGNALS) process.off(signal, onSignal);
+    if (received !== undefined) process.kill(process.pid, received);
+  }
+}
+
+function signalGroup(proc: ChildProcess, signal: NodeJS.Signals): void {
   if (proc.pid === undefined) return;
   try {
-    process.kill(-proc.pid, "SIGKILL");
+    process.kill(-proc.pid, signal);
   } catch {
     // The group is already gone, or the platform has no process groups.
-    proc.kill("SIGKILL");
+    proc.kill(signal);
   }
 }
 
@@ -113,19 +159,14 @@ export async function branchExists(repoRoot: string, branch: string): Promise<bo
   return exitCode === 0;
 }
 
-const DOCS_ROOT_SUBJECT = "Initialize docs";
+/** Subject of the docs branch's first commit, which tells it from a code branch of the same name. */
+export const DOCS_ROOT_SUBJECT = "Initialize docs";
 
 /** Creates an empty orphan branch using plumbing commands, without touching the working tree. */
 export async function createOrphanBranch(repoRoot: string, branch: string): Promise<void> {
   const tree = await execGit(["hash-object", "-t", "tree", "/dev/null"], repoRoot);
   const commit = await execGit(["commit-tree", tree, "-m", DOCS_ROOT_SUBJECT], repoRoot);
   await execGit(["update-ref", `refs/heads/${branch}`, commit], repoRoot);
-}
-
-/** Whether `ref` grew from a branch that `createOrphanBranch` made, rather than being code under the same name. */
-export async function isDocsHistory(repoRoot: string, ref: string): Promise<boolean> {
-  const roots = await execGit(["log", "--max-parents=0", "--format=%s", ref], repoRoot);
-  return roots.split("\n").includes(DOCS_ROOT_SUBJECT);
 }
 
 /** Absolute path of a file inside the git directory, as resolved by `git rev-parse --git-path`. */
