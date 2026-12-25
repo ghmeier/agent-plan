@@ -2,16 +2,17 @@ import type { Command } from "commander";
 import { readConfig, writeConfig } from "../lib/config";
 import { AgentPlanError } from "../lib/errors";
 import { fileExists } from "../lib/fs";
-import { branchExists, createOrphanBranch } from "../lib/git";
+import { branchExists, createOrphanBranch, execGit } from "../lib/git";
 import { installAutoCommitHook, removeAutoCommitHook } from "../lib/hooks";
 import { withStoreLock } from "../lib/lock";
 import { info, success, warn } from "../lib/output";
 import { findRepoRoot, getConfigPath, getGitCommonDir, getStoreDir } from "../lib/paths";
 import {
-  createBranchFromRemote,
   missingRemoteMessage,
   remoteExists,
+  remoteHasDocsBranch,
   remoteState,
+  upstreamRef,
 } from "../lib/remote";
 import { ensureStore, storeBranch } from "../lib/worktree";
 import { DEFAULT_CONFIG } from "../types";
@@ -61,18 +62,22 @@ export async function initPlans(options: InitOptions = {}): Promise<void> {
   const alreadyExisted = await branchExists(repoRoot, branch);
 
   if (!alreadyExisted) {
-    // First, because a branch without a config syncs with origin.
-    await writeConfig(repoRoot, { branch, remote: isChosen ? remote : null });
-
     // Prefer building on an existing remote branch so that teammates who init
     // independently end up with shared history rather than unrelated orphans.
-    const builtFromRemote =
+    // Asked before anything is written, because the remote may not answer.
+    const upstream =
       remote !== null &&
       (await remoteExists(repoRoot, remote)) &&
-      (await createBranchFromRemote(repoRoot, remote, { branch, remote }).catch(() => false));
+      (await remoteHasDocsBranch(repoRoot, remote, { branch, remote }))
+        ? upstreamRef(remote, { branch, remote })
+        : null;
 
-    // No remote, or the branch doesn't exist there yet: create a fresh orphan.
-    if (!builtFromRemote) {
+    // Before the branch, because a branch without a config syncs with origin.
+    await writeConfig(repoRoot, { branch, remote: isChosen ? remote : null });
+
+    if (upstream !== null) {
+      await execGit(["branch", branch, upstream], repoRoot);
+    } else {
       if (!isChosen) remote = null;
       await createOrphanBranch(repoRoot, branch);
     }
