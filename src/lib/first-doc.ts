@@ -6,9 +6,9 @@ import { createStore } from "./new-store";
 import { hint } from "./output";
 import {
   COMMAND_FETCH,
-  fetchDocsBranch,
   isDocsHistory,
   missingRemoteMessage,
+  remoteHasDocsBranch,
   remoteState,
   upstreamRef,
 } from "./remote";
@@ -65,14 +65,7 @@ async function remoteHasDocs(
   remote: string,
   config: PlanConfig,
 ): Promise<boolean> {
-  const found = await fetchDocsBranch(repoRoot, remote, config, COMMAND_FETCH).catch(
-    (err: Error) => {
-      throw new AgentPlanError(
-        `Can't tell whether '${remote}' already has docs: ${err.message}. ` +
-          "Try again when it can be reached, or run 'apl init --local' to keep docs in this clone.",
-      );
-    },
-  );
+  const found = await remoteHasDocsBranch(repoRoot, remote, config);
   if (found && !(await isDocsHistory(repoRoot, remote, config, COMMAND_FETCH))) {
     throw new AgentPlanError(
       `Branch '${config.branch}' on '${remote}' wasn't created by apl. ` +

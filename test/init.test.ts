@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat, mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import {
   addOrigin,
@@ -167,6 +167,27 @@ describe("apl init", () => {
     expect(result.stderr).toContain("git remote add mine <url>");
     expect(await git(repo.dir, ["branch", "--list", "apl"])).toBe("");
   });
+
+  test(
+    "init changes nothing while the remote can't be reached",
+    async () => {
+      await using repo = await createRepo();
+      await using remote = await createRemote();
+      await addOrigin(repo, remote);
+      await rename(remote.dir, `${remote.dir}-away`);
+
+      const result = await apl(repo.dir, ["init", "--remote", "origin"]);
+
+      await rename(`${remote.dir}-away`, remote.dir);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("Can't tell whether 'origin' already has docs");
+      expect(await git(repo.dir, ["branch", "--list", "apl"])).toBe("");
+      expect(await Bun.file(join(repo.dir, ".git", "agent-plan", "config.json")).exists()).toBe(
+        false,
+      );
+    },
+    REMOTE_TEST_TIMEOUT_MS,
+  );
 
   test("init refuses --local together with --remote", async () => {
     await using repo = await createRepo();

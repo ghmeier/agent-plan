@@ -113,15 +113,21 @@ async function startsWithDocsRoot(repoRoot: string, ref: string): Promise<boolea
   return roots.split("\n").includes(DOCS_ROOT_SUBJECT);
 }
 
-/** Creates the local docs branch from the remote's. Returns false when the remote has none. */
-export async function createBranchFromRemote(
+/**
+ * Fetches the docs branch for a command that creates one when the remote has
+ * none, so a remote that doesn't answer is an error rather than a no.
+ */
+export async function remoteHasDocsBranch(
   repoRoot: string,
   remote: string,
   config: PlanConfig,
 ): Promise<boolean> {
-  if (!(await fetchDocsBranch(repoRoot, remote, config))) return false;
-  await execGit(["branch", config.branch, upstreamRef(remote, config)], repoRoot);
-  return true;
+  return fetchDocsBranch(repoRoot, remote, config, COMMAND_FETCH).catch((err: Error) => {
+    throw new AgentPlanError(
+      `Can't tell whether '${remote}' already has docs: ${err.message}. ` +
+        "Try again when it can be reached, or run 'apl init --local' to keep docs in this clone.",
+    );
+  });
 }
 
 /**
