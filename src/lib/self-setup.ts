@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_CONFIG } from "../types";
+import { readConfig } from "./config";
 import { fileExists, readTextIfExists } from "./fs";
 import { branchExists, execGit, runGit } from "./git";
 import { withStoreLock } from "./lock";
@@ -22,7 +23,10 @@ const REMEMBER_MS = 24 * 60 * 60 * 1000;
 export async function findCloneToSetUp(directory: string): Promise<string | null> {
   try {
     const repoRoot = await findRepoRoot(directory);
-    if (!(await isNewClone(repoRoot))) return null;
+    if (!(await isNewClone(repoRoot))) {
+      await waitIfAnotherSessionHasYetToCreateTheBranch(repoRoot);
+      return null;
+    }
     return (await originHasDocs(repoRoot)) ? repoRoot : null;
   } catch {
     return null;
@@ -50,6 +54,11 @@ export async function setUpFromOrigin(repoRoot: string): Promise<boolean> {
     );
     return true;
   });
+}
+
+async function waitIfAnotherSessionHasYetToCreateTheBranch(repoRoot: string): Promise<void> {
+  const { branch } = await readConfig(repoRoot);
+  if (!(await branchExists(repoRoot, branch))) await withStoreLock(repoRoot, async () => {});
 }
 
 async function isNewClone(repoRoot: string): Promise<boolean> {
