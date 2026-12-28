@@ -6,7 +6,7 @@ description: >
   opens a PR. Works on one PR at a time with minimal, focused changes.
 ---
 
-CLAUDE.md has the layout, conventions and test guidance. This skill covers the order of work and what
+CLAUDE.md has the invariants, conventions and test guidance. This skill covers the order of work and what
 CLAUDE.md, the linters and the hooks don't.
 
 ## 1. Set up

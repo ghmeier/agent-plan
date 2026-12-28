@@ -53,7 +53,7 @@ failed_step() {
 # end of the log never shows what failed.
 save_error_log() {
   gh run view --job "$1" --log-failed 2>/dev/null |
-    sed -E $'s/(\x1b|\\^\\[)\\[[0-9;]*m//g; s/^[^\t]*\t[^\t]*\t(\xef\xbb\xbf)?[0-9TZ:.-]+ ?//' |
+    sed -E $'s/(\x1b|\\^\\[)\\[[0-9;]*m//g; s/^[^\t]*\t[^\t]*\t(\xef\xbb\xbf)?([0-9-]+T[0-9:.]+Z ?)?//' |
     awk '{ line[NR] = $0 } /^##\[error\]/ { last = NR } END { for (i = 1; i <= (last ? last : NR); i++) print line[i] }' >"$2"
 }
 
