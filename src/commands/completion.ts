@@ -144,7 +144,7 @@ _apl_completions() {
       COMPREPLY=($(compgen -W "--quiet" -- "$cur"))
       ;;
     setup)
-      COMPREPLY=($(compgen -W "--yes --check" -- "$cur"))
+      COMPREPLY=($(compgen -W "--yes --check --skills-dir" -- "$cur"))
       ;;
     init)
       COMPREPLY=($(compgen -W "--branch --auto-commit --no-auto-commit" -- "$cur"))
@@ -190,7 +190,7 @@ _apl() {
     subcmd)
       local -a subcommands
       subcommands=(
-        'setup:Set up Claude Code and Codex on this machine'
+        'setup:Set up supported agents on this machine'
         'init:Initialize doc storage'
         'new:Create a doc from a template'
         'add:Add files to doc storage'
@@ -295,6 +295,7 @@ _apl() {
         setup)
           _arguments \\
             '--yes[Let the agents run apl without asking you]' \\
+            '--skills-dir[Install the apl skill]:directory:_directories' \\
             '--check[Change nothing and show what is missing]'
           ;;
         init)
@@ -333,7 +334,7 @@ function fishScript(): string {
 complete -c apl -f
 
 # Subcommands
-complete -c apl -n '__fish_use_subcommand' -a setup      -d 'Set up Claude Code and Codex on this machine'
+complete -c apl -n '__fish_use_subcommand' -a setup      -d 'Set up supported agents on this machine'
 complete -c apl -n '__fish_use_subcommand' -a init       -d 'Initialize doc storage'
 complete -c apl -n '__fish_use_subcommand' -a new        -d 'Create a doc from a template'
 complete -c apl -n '__fish_use_subcommand' -a add        -d 'Add files to doc storage'
@@ -419,6 +420,7 @@ complete -c apl -n '__fish_seen_subcommand_from sync' -l if-changed -d 'Only syn
 complete -c apl -n '__fish_seen_subcommand_from pull' -s q -l quiet -d 'Print nothing unless something goes wrong'
 
 # setup
+complete -c apl -n '__fish_seen_subcommand_from setup' -l skills-dir -r -d 'Install the apl skill'
 complete -c apl -n '__fish_seen_subcommand_from setup' -l yes   -d 'Let the agents run apl without asking you'
 complete -c apl -n '__fish_seen_subcommand_from setup' -l check -d 'Change nothing and show what is missing'
 

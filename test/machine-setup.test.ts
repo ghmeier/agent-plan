@@ -206,7 +206,7 @@ Run apl setup to fix what is missing.
       exitCode: 1,
       stdout: "",
       stderr:
-        "✗ Neither claude nor codex is on your PATH. Install one, then run 'apl setup' again.\n",
+        "✗ None of claude, codex, pi or agy is on your PATH. Install one, then run 'apl setup' again.\n",
     });
   });
 
@@ -412,4 +412,36 @@ describe("the apl that agents run", () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain("  ✗ apl is not on your PATH");
   });
+});
+
+test("Pi and Antigravity share setup without replacing other hooks", async () => {
+  await using machine = await createMachine({ pi: "true", agy: "true" });
+  const path = ".gemini/config/hooks.json";
+  await machine.write(path, '{"agent-session":{"Stop":[]}}');
+  expect((await setup(machine, "--check")).exitCode).toBe(1);
+  expect(await machine.read(".pi/agent/extensions/agent-plan.ts")).toBeNull();
+  expect((await setup(machine)).exitCode).toBe(0);
+  expect(await machine.read(".pi/agent/extensions/agent-plan.ts")).toContain("agent_settled");
+  expect(await machine.read(".gemini/config/skills/apl/SKILL.md")).toContain("name: apl");
+  const hooks = JSON.parse((await machine.read(path)) ?? "{}");
+  expect(hooks["agent-session"]).toEqual({ Stop: [] });
+  expect(hooks["agent-plan"].Stop[0].command).toBe("apl hook antigravity");
+  expect((await setup(machine, "--check")).exitCode).toBe(0);
+  expect(await machine.calls()).toEqual([]);
+});
+test("a standalone skills directory needs no known harness", async () => {
+  await using machine = await createMachine({});
+  expect((await setup(machine, "--skills-dir", "skills")).exitCode).toBe(0);
+  expect(await machine.read("skills/apl/SKILL.md")).toContain("name: apl");
+  const earlier = "an earlier release\n";
+  const seal = (await machine.read("skills/apl/SKILL.md"))?.trimEnd().split("\n").at(-1) ?? "";
+  const hash = new Bun.CryptoHasher("sha256").update(earlier).digest("hex");
+  const outdated = `${earlier}${seal.replace(/[0-9a-f]{64}/, hash)}\n`;
+  await machine.write("skills/apl/SKILL.md", outdated);
+  expect((await setup(machine, "--skills-dir", "skills", "--check")).exitCode).toBe(1);
+  expect((await setup(machine, "--skills-dir", "skills")).exitCode).toBe(0);
+  expect(await machine.read("skills/apl/SKILL.md")).toContain("name: apl");
+  await machine.write("skills/apl/SKILL.md", "custom");
+  expect((await setup(machine, "--skills-dir", "skills")).exitCode).toBe(1);
+  expect(await machine.read("skills/apl/SKILL.md")).toBe("custom");
 });

@@ -204,7 +204,7 @@ async function withoutSharedDocs(clones: string[]): Promise<Set<string>> {
  * Prints each clone's context. A failure in one is part of it, because an
  * agent drops the output of a hook that fails, and with it the other clones'.
  */
-async function sessionStart(): Promise<void> {
+async function sessionStart(output: Print = console.log): Promise<void> {
   const { clones, inFolder } = await sessionClones();
   const distinct = await withoutSharedDocs(clones);
   // All at once, so that several origins that don't answer cost one time limit.
@@ -225,8 +225,8 @@ async function sessionStart(): Promise<void> {
       print(`apl could not read this repo's docs: ${reasonOf(err)}`);
     }
     if (lines.length === 0) continue;
-    if (inFolder) console.log(`In ${basename(clone)}/:`);
-    console.log(lines.join("\n"));
+    if (inFolder) output(`In ${basename(clone)}/:`);
+    output(lines.join("\n"));
   }
 }
 
@@ -249,8 +249,7 @@ async function readSessionId(): Promise<string | null> {
 }
 
 /** Publishes each clone's docs. A failure in one doesn't keep the others from being published. */
-async function stop(): Promise<void> {
-  const sessionId = await readSessionId();
+async function publishSession(sessionId: string | null): Promise<void> {
   const { clones, inFolder } = await sessionClones();
   const failures: string[] = [];
   for (const clone of await withoutSharedDocs(clones)) {
@@ -265,9 +264,35 @@ async function stop(): Promise<void> {
   if (failures.length > 0) throw new AgentPlanError(failures.join("\n"), 2);
 }
 
-const HOOKS = new Map([
+async function antigravity(): Promise<void> {
+  const event = JSON.parse(await readStream(process.stdin));
+  const steps: { userMessage: string }[] = [];
+  if (
+    event.cwd &&
+    (!event.rootConversationId || event.rootConversationId === event.conversationId)
+  ) {
+    process.chdir(event.cwd);
+    if (event.hookEventName === "SessionStart") {
+      await sessionStart((line) =>
+        steps.push({ userMessage: line.replaceAll("agent-plan:apl", "apl") }),
+      );
+    } else if (event.hookEventName === "Stop") {
+      try {
+        await publishSession(event.conversationId ?? null);
+      } catch (err) {
+        if (event.continuationActive) throw err;
+        console.log(JSON.stringify({ decision: "continue", reason: reasonOf(err) }));
+        return;
+      }
+    }
+  }
+  console.log(JSON.stringify(steps.length ? { injectSteps: steps } : {}));
+}
+
+const HOOKS = new Map<string, () => Promise<void>>([
+  ["antigravity", antigravity],
   ["session-start", sessionStart],
-  ["stop", stop],
+  ["stop", async () => publishSession(await readSessionId())],
 ]);
 
 export function registerHook(program: Command): void {

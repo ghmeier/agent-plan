@@ -1,0 +1,31 @@
+import { execFileSync } from "node:child_process";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export default function (pi: ExtensionAPI) {
+  let opening = "";
+  pi.on("session_start", async (_, ctx) => {
+    opening = "";
+    try {
+      opening = execFileSync("apl", ["hook", "session-start"], {
+        cwd: ctx.cwd, encoding: "utf8", input: "", stdio: "pipe",
+      }).replaceAll("agent-plan:apl", "apl");
+    } catch (error) {
+      if (ctx.hasUI) ctx.ui.notify(String(error), "warning");
+    }
+  });
+  pi.on("before_agent_start", async () => {
+    if (!opening) return;
+    const content = opening;
+    opening = "";
+    return { message: { customType: "apl", content, display: true } };
+  });
+  pi.on("agent_settled", async (_, ctx) => {
+    try {
+      execFileSync("apl", ["hook", "stop"], {
+        cwd: ctx.cwd, input: JSON.stringify({ session_id: ctx.sessionManager.getSessionId() }), stdio: "pipe",
+      });
+    } catch (error) {
+      if (ctx.hasUI) ctx.ui.notify(String(error), "error");
+    }
+  });
+}
