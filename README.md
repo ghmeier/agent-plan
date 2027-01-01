@@ -35,6 +35,20 @@ hooks first.
 In a script, such as a cloud environment's setup script, run `apl setup --yes`. If something does not work,
 `apl setup --check` shows what is missing.
 
+### Pi, Antigravity and other harnesses
+
+`apl setup` detects `pi` and `agy` on PATH. It installs the `apl` skill and a Pi extension under
+`~/.pi/agent/` (or `PI_CODING_AGENT_DIR`). For Antigravity it installs the skill under
+`~/.gemini/config/skills/` and adds an `agent-plan` entry to `~/.gemini/config/hooks.json`.
+Start a new session to pick up the changes. Both integrations load the repo's docs context at
+session start and sync changed docs after a turn. Setup reports conflicting files and leaves them intact.
+
+For other harnesses, `apl setup --skills-dir ~/.agents/skills` installs just `apl/SKILL.md` under
+the directory you choose. If your harness supports hooks, pass the output of `apl hook session-start`
+into its context and run `apl hook stop` after each turn in the workspace. Send a JSON object such as
+`{"session_id":"my-session"}` on stdin to the stop hook so it reports a sync conflict only once per session.
+Without hooks, run `apl pull` and `apl sync` yourself in repositories that use docs.
+
 ## Set up a repository
 
 There's nothing to do. The first doc you or an agent creates starts the `apl` branch, which stays in your

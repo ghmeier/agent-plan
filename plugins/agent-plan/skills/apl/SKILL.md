@@ -57,7 +57,7 @@ A note doesn't change the doc. When a decision changes the design, edit the doc 
 
 ## Publish
 
-This plugin's Stop hook runs `apl sync` at the end of every turn, which commits doc edits, and, once docs are shared, rebases onto teammates' changes and pushes. Don't run `apl commit` or `apl sync` after each edit. Run `apl sync` yourself only when teammates need to see a doc before the turn ends.
+With the plugin or extension installed, the Stop hook runs `apl sync` at the end of every turn, which commits doc edits, and, once docs are shared, rebases onto teammates' changes and pushes. If you installed only this skill and have no hooks, run `apl hook session-start` before working and `apl hook stop < /dev/null` at the end of a turn that edits docs. With hooks enabled, run `apl sync` yourself only when teammates need to see a doc before the turn ends.
 
 - If `apl sync` says docs are local to this repo, they are never pushed. Don't tell the user teammates can see a doc.
 - Never run `git` inside `.apl/`, and never `git add` anything under `.apl` in the code repo.

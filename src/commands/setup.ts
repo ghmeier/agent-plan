@@ -4,6 +4,7 @@ import pkg from "../../package.json" with { type: "json" };
 import { AGENTS, type Agent, MARKETPLACE, PLUGIN } from "../lib/agents";
 import { AgentPlanError } from "../lib/errors";
 import { colors } from "../lib/output";
+import { portableAgents, prepareResource } from "../lib/portable";
 import { programsOnPath, runProgram } from "../lib/programs";
 
 const INSTALL_TIMEOUT_MS = 3 * 60 * 1000;
@@ -12,6 +13,7 @@ const VERSION_TIMEOUT_MS = 5_000;
 interface SetupOptions {
   check?: boolean;
   yes?: boolean;
+  skillsDir?: string;
 }
 
 /** Prints what is set up as it goes, and remembers whether anything is missing. */
@@ -40,12 +42,13 @@ async function setUpMachine(options: SetupOptions): Promise<boolean> {
   }
 
   const present: Agent[] = [];
-  for (const agent of AGENTS) {
+  const portable = await portableAgents(options.skillsDir);
+  for (const agent of options.skillsDir ? [] : AGENTS) {
     if ((await programsOnPath(agent.program)).length > 0) present.push(agent);
   }
-  if (present.length === 0) {
+  if (present.length === 0 && !portable.size) {
     throw new AgentPlanError(
-      "Neither claude nor codex is on your PATH. Install one, then run 'apl setup' again.",
+      "None of claude, codex, pi or agy is on your PATH. Install one, then run 'apl setup' again.",
     );
   }
 
@@ -63,6 +66,17 @@ async function setUpMachine(options: SetupOptions): Promise<boolean> {
     }
   } finally {
     questions.close();
+  }
+  for (const [name, resources] of portable) {
+    console.log(name);
+    for (const resource of resources) {
+      try {
+        if (await prepareResource(resource, options.check)) report.good(resource.path);
+        else report.missing(resource.path);
+      } catch (err) {
+        report.missing(err instanceof Error ? err.message : String(err));
+      }
+    }
   }
   console.log("apl");
   await checkPrograms(report);
@@ -191,12 +205,16 @@ function versionOf(program: string): Promise<string | null> {
 export function registerSetup(program: Command): void {
   program
     .command("setup")
-    .description("Set up Claude Code and Codex on this machine, or see what is missing")
+    .description("Set up supported agents on this machine, or see what is missing")
+    .option(
+      "--skills-dir <dir>",
+      "Install only the apl skill under this directory for another harness",
+    )
     .option("--yes", "Let the agents run apl without asking you, for scripts")
     .option("--check", "Change nothing, and exit with 1 if something is missing")
     .addHelpText(
       "after",
-      "\nInstalls the agent-plan plugin in Claude Code and Codex, whichever you have, and asks whether\n" +
+      "\nInstalls skills and hooks for Pi and Antigravity, and the plugin in Claude Code and Codex, whichever you have, and asks whether\n" +
         "each may run apl without your permission. Running it again changes only what is missing.",
     )
     .action(async (options: SetupOptions) => {
