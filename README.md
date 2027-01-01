@@ -41,7 +41,7 @@ In a script, such as a cloud environment's setup script, run `apl setup --yes`. 
 `~/.pi/agent/` (or `PI_CODING_AGENT_DIR`). For Antigravity it installs the skill under
 `~/.gemini/config/skills/` and adds an `agent-plan` entry to `~/.gemini/config/hooks.json`.
 Start a new session to pick up the changes. Both integrations load the repo's docs context at
-session start and sync changed docs after a turn. Setup reports conflicting files and leaves them intact.
+session start and sync changed docs after a turn. Run `apl setup` again after an upgrade to update them. Setup reports files you edited and leaves them intact.
 
 For other harnesses, `apl setup --skills-dir ~/.agents/skills` installs just `apl/SKILL.md` under
 the directory you choose. If your harness supports hooks, pass the output of `apl hook session-start`

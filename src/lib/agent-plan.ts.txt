@@ -7,7 +7,7 @@ export default function (pi: ExtensionAPI) {
     opening = "";
     try {
       opening = execFileSync("apl", ["hook", "session-start"], {
-        cwd: ctx.cwd, encoding: "utf8", input: "",
+        cwd: ctx.cwd, encoding: "utf8", input: "", stdio: "pipe",
       }).replaceAll("agent-plan:apl", "apl");
     } catch (error) {
       if (ctx.hasUI) ctx.ui.notify(String(error), "warning");
@@ -19,10 +19,10 @@ export default function (pi: ExtensionAPI) {
     opening = "";
     return { message: { customType: "apl", content, display: true } };
   });
-  pi.on("agent_end", async (_, ctx) => {
+  pi.on("agent_settled", async (_, ctx) => {
     try {
       execFileSync("apl", ["hook", "stop"], {
-        cwd: ctx.cwd, input: JSON.stringify({ session_id: ctx.sessionManager.getSessionId() }),
+        cwd: ctx.cwd, input: JSON.stringify({ session_id: ctx.sessionManager.getSessionId() }), stdio: "pipe",
       });
     } catch (error) {
       if (ctx.hasUI) ctx.ui.notify(String(error), "error");

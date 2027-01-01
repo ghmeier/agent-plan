@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,6 +14,19 @@ interface Resource {
   content: string;
   entry?: boolean;
 }
+
+const SEAL = "Installed by apl setup, which updates this file as long as you do not edit it:";
+
+function sealed(content: string, path: string): string {
+  const seal = `${SEAL} ${createHash("sha256").update(content).digest("hex")}`;
+  return `${content}${path.endsWith(".md") ? `<!-- ${seal} -->` : `// ${seal}`}\n`;
+}
+
+function isSealed(file: string, path: string): boolean {
+  const lastLine = file.lastIndexOf("\n", file.length - 2) + 1;
+  return file === sealed(file.slice(0, lastLine), path);
+}
+
 export async function portableAgents(skillsDir?: string): Promise<Map<string, Resource[]>> {
   const agents = new Map<string, Resource[]>();
   const skills = (dir: string) => ({ path: join(dir, "apl", "SKILL.md"), content: skill });
@@ -59,9 +72,11 @@ export async function prepareResource(
       throw new AgentPlanError(`Different agent-plan hooks in ${path}, left unchanged.`);
     hooks["agent-plan"] = desired;
     content = `${JSON.stringify(hooks, null, 2)}\n`;
-  } else if (current !== null) {
+  } else {
+    content = sealed(content, path);
     if (current === content) return true;
-    throw new AgentPlanError(`Different content in ${path}, left unchanged.`);
+    if (current !== null && !isSealed(current, path))
+      throw new AgentPlanError(`Different content in ${path}, left unchanged.`);
   }
   if (check) return false;
   await mkdir(dirname(path), { recursive: true });
